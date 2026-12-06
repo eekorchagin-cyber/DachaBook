@@ -36,7 +36,7 @@ export function renamePlantUses(uses: PlantUse[] | undefined, from: string, to: 
 }
 
 /** Норма связки: своя или общая у материала. */
-export function useRate(use: PlantUse, item: Pick<Consumable, 'ratePerM2' | 'rateUnit'>): { ratePerM2?: number; rateUnit?: string } {
+export function plantUseRate(use: PlantUse, item: Pick<Consumable, 'ratePerM2' | 'rateUnit'>): { ratePerM2?: number; rateUnit?: string } {
   return {
     ratePerM2: use.ratePerM2 ?? item.ratePerM2,
     rateUnit: use.rateUnit ?? item.rateUnit,
@@ -59,7 +59,7 @@ export function instructionApplications(
 }
 
 /** Кратность для связки: своя, иначе из инструкции материала. */
-export function useApplications(
+export function plantUseApplications(
   use: PlantUse,
   item: Pick<Consumable, 'applications' | 'instructionRecurrence' | 'instructionPeriods' | 'instructionSchedule'>,
   today: string,
@@ -132,9 +132,9 @@ export function fertilizerLines(input: {
       if (!group) continue
       const matched = worksForPlantUse(input.works, group, use.workKind)
       const fromPlan = matched.reduce((sum, work) => sum + workTimes(work, input.today), 0)
-      const instructed = useApplications(use, item, input.today)
+      const instructed = plantUseApplications(use, item, input.today)
       const times = instructed && instructed > 0 ? instructed : fromPlan
-      const { ratePerM2, rateUnit } = useRate(use, item)
+      const { ratePerM2, rateUnit } = plantUseRate(use, item)
       const base = {
         consumableId: item.id,
         name: item.name,

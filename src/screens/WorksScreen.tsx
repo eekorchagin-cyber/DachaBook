@@ -6,7 +6,7 @@ import { workTimes } from '../domain/applications'
 import { parseNonNegative, parseQuantity } from '../domain/consumables'
 import { todayAtSite } from '../domain/dates'
 import { isObservationHint, OBSERVATION_HINTS } from '../domain/observations'
-import { useRate } from '../domain/careLinks'
+import { plantUseRate } from '../domain/careLinks'
 import { buyPackages, packagesFromStore, packagesToStore, purchasePlan, rateAreas } from '../domain/purchases'
 import { GrowingTextarea } from '../ui/GrowingTextarea'
 import type { ShoppingDraft } from '../domain/shopping'
@@ -382,7 +382,7 @@ function workMaterialPlan(
       const use =
         item.plantUses?.find((entry) => entry.plantGroupId === group.id && entry.workKind === workKind) ??
         item.plantUses?.find((entry) => entry.plantGroupId === group.id)
-      const { ratePerM2, rateUnit: useUnit } = useRate(use ?? { plantGroupId: group.id, workKind }, item)
+      const { ratePerM2, rateUnit: useUnit } = plantUseRate(use ?? { plantGroupId: group.id, workKind }, item)
       const apps = use?.applications && use.applications > 0 ? use.applications : times
       if (!ratePerM2) {
         warnings.push(`Для группы «${group.name}» нет нормы на 1 м².`)
