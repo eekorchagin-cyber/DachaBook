@@ -110,22 +110,56 @@ async function clearAppCaches(): Promise<void> {
   await Promise.all(keys.filter((key) => key.startsWith('dachabook-')).map((key) => caches.delete(key)))
 }
 
-/**
- * Ищет новый SW после update(): waiting, installing или короткое ожидание updatefound.
- * На iPhone update() иногда завершается без waiting, если sw.js отдал HTTP-кэш.
- */
-async function findUpdatedWorker(registration: ServiceWorkerRegistration): Promise<ServiceWorker | null> {
-  if (registration.waiting) return registration.waiting
-  if (registration.installing) return installedWorker(registration)
+type Installation = { kind: 'ready'; worker: ServiceWorker } | { kind: 'failed' } | { kind: 'downloading' }
+
+const UPDATE_TIMEOUT = 'Не удалось скачать обновление. Оставьте программу на экране и повторите.'
+const STILL_DOWNLOADING = 'Обновление ещё скачивается. Оставьте программу на экране и повторите через минуту.'
+
+/** Состояние скачиваемой версии: ждёт включения, не установилась или всё ещё скачивается. */
+function installationState(registration: ServiceWorkerRegistration): Installation {
+  if (registration.waiting) return { kind: 'ready', worker: registration.waiting }
+  return registration.installing?.state === 'installing' ? { kind: 'downloading' } : { kind: 'failed' }
+}
+
+/** Ждёт, пока скачиваемая новая версия закончит установку (до 60 секунд). */
+function installation(registration: ServiceWorkerRegistration): Promise<Installation> {
+  const worker = registration.installing
+  if (!worker || worker.state !== 'installing') return Promise.resolve(installationState(registration))
   return new Promise((resolve) => {
-    const finish = () => resolve(registration.waiting)
-    const timer = setTimeout(finish, 12_000)
+    const timer = setTimeout(() => resolve(installationState(registration)), 60_000)
+    worker.addEventListener('statechange', () => {
+      if (worker.state === 'installed' || worker.state === 'redundant') {
+        clearTimeout(timer)
+        resolve(installationState(registration))
+      }
+    })
+  })
+}
+
+/**
+ * Версия, которую нужно включить: уже ждёт, уже скачивается или запускается через update().
+ * На iPhone update() может не завершиться, пока идёт установка (например, программу открыли и сразу нажали «Проверить обновление»), — тогда ждём установки, а не сдаёмся.
+ */
+async function updatedInstallation(registration: ServiceWorkerRegistration): Promise<Installation> {
+  if (registration.waiting) return { kind: 'ready', worker: registration.waiting }
+  if (registration.installing) return installation(registration)
+  try {
+    await withTimeout(registration.update(), 20_000, UPDATE_TIMEOUT)
+  } catch (caught) {
+    // Пока ждали update(), установка могла начаться сама — тогда продолжаем за ней следить.
+    if (!registration.waiting && !registration.installing) throw caught
+  }
+  if (registration.waiting) return { kind: 'ready', worker: registration.waiting }
+  if (registration.installing) return installation(registration)
+  // На iPhone update() иногда завершается до начала установки — короткое ожидание updatefound.
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve({ kind: 'failed' }), 12_000)
     registration.addEventListener(
       'updatefound',
       () => {
-        void installedWorker(registration).then((worker) => {
+        void installation(registration).then((result) => {
           clearTimeout(timer)
-          resolve(worker)
+          resolve(result)
         })
       },
       { once: true },
@@ -161,14 +195,14 @@ export async function updateApp(): Promise<'latest' | 'reloading'> {
     if (version === __APP_VERSION__) return 'latest'
     const registration = await navigator.serviceWorker?.getRegistration()
     if (registration) {
-      await withTimeout(registration.update(), 20_000, 'Не удалось скачать обновление. Оставьте программу на экране и повторите.')
-      const worker = await findUpdatedWorker(registration)
-      if (worker) {
+      const result = await updatedInstallation(registration)
+      if (result.kind === 'downloading') throw new Error(STILL_DOWNLOADING)
+      if (result.kind === 'ready') {
         const switched = new Promise<void>((resolve) => {
           navigator.serviceWorker.addEventListener('controllerchange', () => resolve(), { once: true })
           setTimeout(resolve, 10_000)
         })
-        worker.postMessage('skip-waiting')
+        result.worker.postMessage('skip-waiting')
         await switched
       } else {
         // Safari часто не ставит новый SW из кэша — принудительно берём сборку с сайта.
@@ -181,21 +215,6 @@ export async function updateApp(): Promise<'latest' | 'reloading'> {
   } finally {
     if (resume) resumeSyncTransfers()
   }
-}
-
-/** Ждёт, пока скачанная новая версия закончит установку (до 60 секунд). */
-function installedWorker(registration: ServiceWorkerRegistration): Promise<ServiceWorker | null> {
-  const worker = registration.installing
-  if (!worker) return Promise.resolve(registration.waiting)
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(registration.waiting), 60_000)
-    worker.addEventListener('statechange', () => {
-      if (worker.state === 'installed' || worker.state === 'redundant') {
-        clearTimeout(timer)
-        resolve(registration.waiting)
-      }
-    })
-  })
 }
 
 export async function cachedFileCount(): Promise<number> {
