@@ -11,3 +11,6 @@ coverage/
 .env.*
 !.env.example
 *.local
+
+# Служебные файлы Supabase CLI (метка версии и связанный проект) — только локально
+supabase/.temp/
