@@ -110,17 +110,40 @@ export function timingText(timing: WorkTiming, today: string): string {
   return `${times} ${timesWord(times)} за сезон${dates ? `: ${dates}` : ''}`
 }
 
+/** Кнопка под материалом: взять график инструкции вместо сроков работы или добавить недостающие сроки. */
+export type InstructionAction = { kind: 'take' } | { kind: 'add'; terms: number }
+
 /** Что сказать о инструкции материала под ним в карточке работы. */
 export interface InstructionHint {
+  /** «3 раза за сезон: май; июнь»; если в инструкции только число — «3 раза за сезон». */
   text: string
   dated: boolean
   count: number
-  /** Сроки работы уже такие, как в инструкции. */
+  /** Сроки или число внесений работы уже такие, как в инструкции. */
   matches: boolean
+  /** undefined — предложить нечего. */
+  action?: InstructionAction
 }
 
 export function instructionHint(item: Instruction, timing: WorkTiming, today: string): InstructionHint | undefined {
   const suggested = instructionTiming(item, today)
   if (!suggested) return undefined
-  return { text: timingText(suggested, today), dated: hasInstructionDates(item), count: timingTimes(suggested, today), matches: sameTiming(timing, suggested) }
+  const count = timingTimes(suggested, today)
+  if (hasInstructionDates(item)) {
+    const matches = sameTiming(timing, suggested)
+    return { text: timingText(suggested, today), dated: true, count, matches, action: matches ? undefined : { kind: 'take' } }
+  }
+  // Число без дат не задаёт месяцы: работа следует инструкции, когда сроков в ней столько же.
+  const text = `${count} ${timesWord(count)} за сезон`
+  if (emptyTiming(timing)) return { text, dated: false, count, matches: false, action: { kind: 'add', terms: count } }
+  if (timingTimes(timing, today) === count) return { text, dated: false, count, matches: true }
+  const short = timing.recurrence === 'yearly' && timing.periods.length > 0 && timing.periods.length < count
+  return { text, dated: false, count, matches: false, action: short ? { kind: 'add', terms: count - timing.periods.length } : undefined }
+}
+
+/** Сроки после «Добавить N сроков»: месяцы идут подряд за последним сроком работы, у работы без сроков — с текущего месяца. */
+export function timingWithAddedTerms(timing: WorkTiming, terms: number, today: string): WorkTiming {
+  const last = timing.periods.reduce((latest, period) => Math.max(latest, period.month), 0)
+  const months = last ? Array.from({ length: terms }, (_, index) => ({ month: ((last + index) % 12) + 1 })) : spreadMonths(terms, today)
+  return { ...timing, recurrence: 'yearly', periods: [...timing.periods, ...months] }
 }

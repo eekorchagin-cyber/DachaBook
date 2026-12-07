@@ -6,9 +6,9 @@ import { workTimes } from '../domain/applications'
 import { parseNonNegative, parseQuantity } from '../domain/consumables'
 import { todayAtSite } from '../domain/dates'
 import { isObservationHint, OBSERVATION_HINTS } from '../domain/observations'
-import { plantUseRate } from '../domain/careLinks'
 import { HOUSE_CARE_LABEL, isPlantCareKind, isPlantCareWork, plantCareLabel, plantCareOverride, PLANT_CARE_LABEL } from '../domain/plantCare'
-import { buyPackages, packagesFromStore, packagesToStore, purchasePlan, rateAreas } from '../domain/purchases'
+import { buyPackages, packagesFromStore, packagesToStore, rateAreas } from '../domain/purchases'
+import { isOwnRate, materialBuy, workMaterialPlan, workRateAreas, type LinkedGroup, type RatedArea } from '../domain/workMaterials'
 import { GrowingTextarea } from '../ui/GrowingTextarea'
 import type { ShoppingDraft } from '../domain/shopping'
 import { addToShoppingList } from '../plan/shoppingActions'
@@ -27,7 +27,20 @@ import { PhotoFields } from '../ui/PhotoFields'
 import { defaultSchedule, PeriodsEditor, scheduleProblem, SeasonEditor } from '../ui/ScheduleEditors'
 import { SearchButton, SearchQuery } from '../ui/SearchDialog'
 import { ActionButton } from '../ui/Section'
-import { emptyTiming, instructionHint, instructionTiming, termsWord, timesSourceText, type CountSource, type WorkTiming } from '../domain/workTiming'
+import {
+  emptyTiming,
+  hasInstructionDates,
+  instructionHint,
+  instructionTiming,
+  sameTiming,
+  termsWord,
+  timesSourceText,
+  timesWord,
+  timingTimes,
+  timingWithAddedTerms,
+  type InstructionAction,
+  type WorkTiming,
+} from '../domain/workTiming'
 
 /** Окно сезона в том виде, в каком оно сохраняется: шаг или дни недели по выбранному режиму. */
 function seasonScheduleOf(value: SeasonSchedule, mode: 'weeks' | 'days'): SeasonSchedule {
@@ -300,7 +313,7 @@ function WorkMaterials({
   onRemove: (id: string) => Promise<void>
   onEdit: (id: string) => Promise<void>
   /** Перенести в работу график из инструкции материала. */
-  onTakeInstruction: (item: Consumable) => Promise<void>
+  onTakeInstruction: (item: Consumable, action: InstructionAction) => Promise<void>
   rates: Record<string, string>
   rateUnits: Record<string, string>
   units: string[]
@@ -314,7 +327,7 @@ function WorkMaterials({
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   const available = consumables.filter((item) => item.active && !consumableIds.includes(item.id)).sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   const drafts: ShoppingDraft[] = selected.flatMap((item) => {
-    const { buy } = materialBuy(item, stocks[item.id] ?? '', times, areas, areaKind, groups, workKind, rates[item.id] ?? '', rateUnits[item.id] || item.unit)
+    const { buy } = materialBuy(item, stocks[item.id] ?? '', times, areas, areaKind, groups, workKind, rates[item.id] ?? '')
     if (!(buy && buy > 0)) return []
     return [{ consumableId: item.id, name: item.name, quantity: buy, unit: 'уп.', workId }]
   })
@@ -323,8 +336,8 @@ function WorkMaterials({
       <legend className="block-title">Материалы</legend>
       <p className="hint">
         {plantCare
-          ? 'Для групп растений количество берётся из нормы связки (можно поправить здесь). Без группы — по норме материала на площадь или вручную.'
-          : 'Для дома, техники и хозяйства укажите расход на 1 раз по инструкции на объекте. Пустое поле — без расчёта.'}
+          ? 'Для групп растений количество считается по площади каждой группы и норме её связки, а без связки — по общей норме материала. Число в поле «На 1 раз» — свой расход сразу для всей работы.'
+          : 'Для дома, техники и хозяйства обычно указывают расход на 1 раз по инструкции на объекте. Пустое поле — по норме материала и площади объектов, если они заданы.'}
       </p>
       {selected.length === 0 && consumables.length > 0 && <p className="hint">К этой работе материалы не выбраны.</p>}
       {selected.map((item) => (
@@ -344,7 +357,7 @@ function WorkMaterials({
           onSave={() => onSave(item.id)}
           onRemove={() => onRemove(item.id)}
           onEdit={() => onEdit(item.id)}
-          onTakeInstruction={() => onTakeInstruction(item)}
+          onTakeInstruction={(action) => onTakeInstruction(item, action)}
           rate={rates[item.id] ?? ''}
           rateUnit={rateUnits[item.id] || item.unit}
           units={units}
@@ -396,125 +409,6 @@ function WorkMaterials({
   )
 }
 
-/** Расчёт потребности материала в работе: у групп — норма связки, у оборудования — ручное «на 1 раз». sources — откуда взято число внесений. */
-function workMaterialPlan(
-  item: Consumable,
-  times: number,
-  areas: { name: string; areaM2?: number }[],
-  areaKind: 'objects' | 'groups',
-  groups: { id: string; name: string; areaM2?: number }[],
-  workKind: string,
-  rate: string,
-  _rateUnit: string,
-) {
-  const manualQty = parseQuantity(rate)
-  if (areaKind === 'groups' && groups.length > 0 && !manualQty) {
-    let perUse = 0
-    let need = 0
-    let measureUnit = item.unit
-    const formulas: string[] = []
-    const warnings: string[] = []
-    const sources: CountSource[] = []
-    let any = false
-    for (const group of groups) {
-      const use =
-        item.plantUses?.find((entry) => entry.plantGroupId === group.id && entry.workKind === workKind) ??
-        item.plantUses?.find((entry) => entry.plantGroupId === group.id)
-      const { ratePerM2, rateUnit: useUnit } = plantUseRate(use ?? { plantGroupId: group.id, workKind }, item)
-      const linked = use?.applications && use.applications > 0 ? use.applications : undefined
-      const apps = linked ?? times
-      if (!ratePerM2) {
-        warnings.push(`Для группы «${group.name}» нет нормы на 1 м².`)
-        continue
-      }
-      const plan = purchasePlan({
-        unit: item.unit,
-        ratePerM2,
-        rateUnit: useUnit,
-        applications: apps,
-        packQuantity: item.packQuantity,
-        packUnit: item.packUnit,
-        areas: [{ name: group.name, areaM2: group.areaM2 }],
-        areaKind: 'groups',
-        usedThisYear: 0,
-        pastUsage: [],
-      })
-      if (plan.perUse !== undefined) {
-        any = true
-        sources.push({ name: group.name, times: apps, byLink: linked !== undefined })
-        perUse += plan.perUse
-        measureUnit = plan.measureUnit || measureUnit
-      }
-      if (plan.need !== undefined) need += plan.need
-      if (plan.formula) formulas.push(plan.formula)
-      warnings.push(...plan.warnings)
-    }
-    if (!any) {
-      return {
-        ...purchasePlan({
-          unit: item.unit,
-          ratePerM2: item.ratePerM2,
-          rateUnit: item.rateUnit,
-          applications: times,
-          packQuantity: item.packQuantity,
-          packUnit: item.packUnit,
-          areas,
-          areaKind,
-          usedThisYear: 0,
-          pastUsage: [],
-        }),
-        sources: [{ times, byLink: false }],
-      }
-    }
-    return {
-      source: 'rate' as const,
-      measureUnit,
-      perUse: Math.round(perUse * 1000) / 1000,
-      need: need > 0 ? Math.round(need * 1000) / 1000 : undefined,
-      formula: formulas.join('; ') || undefined,
-      used: 0,
-      stock: undefined,
-      sources,
-      unitsNeed: item.packQuantity && need > 0 ? Math.round((need / item.packQuantity) * 1000) / 1000 : undefined,
-      toBuy: undefined,
-      packs: undefined,
-      warnings,
-    }
-  }
-  return {
-    ...purchasePlan({
-      unit: item.unit,
-      ratePerM2: areaKind === 'groups' && !manualQty ? item.ratePerM2 : undefined,
-      rateUnit: item.rateUnit,
-      applications: times,
-      seasonQuantity: manualQty !== undefined ? manualQty * Math.max(1, times || 1) : undefined,
-      packQuantity: item.packQuantity,
-      packUnit: item.packUnit,
-      areas,
-      areaKind,
-      usedThisYear: 0,
-      pastUsage: [],
-    }),
-    sources: [{ times, byLink: false }],
-  }
-}
-
-function materialBuy(
-  item: Consumable,
-  stock: string,
-  times: number,
-  areas: { name: string; areaM2?: number }[],
-  areaKind: 'objects' | 'groups',
-  groups: { id: string; name: string; areaM2?: number }[],
-  workKind: string,
-  rate: string,
-  rateUnit: string,
-): { packs?: number; buy?: number; planNeed?: number; measureUnit: string } {
-  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit)
-  const packs = item.packQuantity ? plan.unitsNeed : undefined
-  return { packs, buy: buyPackages(packs, parseNonNegative(stock)), planNeed: plan.need, measureUnit: plan.measureUnit || item.unit }
-}
-
 function MaterialNeed({
   item,
   stock,
@@ -540,9 +434,9 @@ function MaterialNeed({
   item: Consumable
   stock: string
   times: number
-  areas: { name: string; areaM2?: number }[]
+  areas: RatedArea[]
   areaKind: 'objects' | 'groups'
-  groups: { id: string; name: string; areaM2?: number }[]
+  groups: LinkedGroup[]
   workKind: string
   plantCare: boolean
   timing: WorkTiming
@@ -551,7 +445,7 @@ function MaterialNeed({
   onSave: () => Promise<void>
   onRemove: () => Promise<void>
   onEdit: () => Promise<void>
-  onTakeInstruction: () => Promise<void>
+  onTakeInstruction: (action: InstructionAction) => Promise<void>
   rate: string
   rateUnit: string
   units: string[]
@@ -559,7 +453,7 @@ function MaterialNeed({
   onRateUnit: (value: string) => void
 }) {
   const stockInvalid = !!stock.trim() && parseNonNegative(stock) === undefined
-  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit)
+  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate)
   const sources = plan.sources
   const instruction = instructionHint(item, timing, today)
   // Одно число внесений на весь расчёт; разное по группам — undefined.
@@ -569,7 +463,15 @@ function MaterialNeed({
   const suggested = plan.perUse !== undefined && !rate.trim() ? num(plan.perUse) : rate
   const displayUnit = rate.trim() ? rateUnit : plan.measureUnit || rateUnit
   const perUseLabel = suggested.trim() ? `${suggested} ${displayUnit}` : ''
-  const equipment = areaKind === 'objects' || groups.length === 0
+  // Инструкцию с датами работа берёт целиком; число без дат — только дополняет недостающими сроками.
+  const currentTimes = timingTimes(timing, today)
+  const instructionNote = !instruction
+    ? ''
+    : instruction.dated
+      ? `${instruction.matches ? 'Сроки как в инструкции' : emptyTiming(timing) ? 'Сроки работы не заданы. По инструкции' : 'По инструкции'} — ${instruction.text}`
+      : instruction.matches
+        ? ''
+        : `По инструкции — ${instruction.text}${emptyTiming(timing) ? '. Сроки работы не заданы' : `, в работе ${currentTimes} ${timesWord(currentTimes)}`}`
   return (
     <div className="material-block">
       <div className="calc-grid">
@@ -579,16 +481,17 @@ function MaterialNeed({
           </button>
           {perUseLabel ? `, ${perUseLabel} на 1 раз` : ''}
         </p>
-        {instruction && (
-          <p className="hint span">
-            {instruction.matches ? 'Сроки как в инструкции' : emptyTiming(timing) ? 'Сроки работы не заданы. По инструкции' : 'По инструкции'} — {instruction.text}
-            {instruction.dated ? '' : ' (месяцы примерные — расставлены по порядку с текущего)'}
-          </p>
-        )}
-        {instruction && !instruction.matches && (
+        {instructionNote && <p className="hint span">{instructionNote}</p>}
+        {instruction?.action && (
           <p className="actions span">
-            <ActionButton secondary onRun={onTakeInstruction}>
-              {instruction.dated ? 'Взять из инструкции' : `Добавить ${instruction.count} ${termsWord(instruction.count)}`}
+            <ActionButton
+              secondary
+              onRun={() => {
+                const action = instruction.action
+                return action ? onTakeInstruction(action) : Promise.resolve()
+              }}
+            >
+              {instruction.action.kind === 'take' ? 'Взять из инструкции' : `Добавить ${instruction.action.terms} ${termsWord(instruction.action.terms)}`}
             </ActionButton>
           </p>
         )}
@@ -612,11 +515,13 @@ function MaterialNeed({
           </span>
         </label>
         <p className="hint span">
-          {equipment
-            ? plantCare
-              ? 'Группы растений не выбраны: укажите расход на 1 раз вручную или выберите группу — тогда количество посчитается по её площади. Пустое поле — без расчёта.'
-              : 'Укажите расход на 1 раз по инструкции на объекте (масло, средство для техники). Пустое поле — без расчёта.'
-            : `Подсказка из нормы×площадь: ${plan.perUse !== undefined ? `${num(plan.perUse)} ${plan.measureUnit}` : '—'}. Можно поправить для этой работы.`}
+          {rate.trim()
+            ? 'Свой расход этой работы — сразу для всех выбранных групп. Очистите поле, чтобы снова считать по группам.'
+            : plan.perUse !== undefined
+              ? `Подсказка из нормы×площадь: ${num(plan.perUse)} ${plan.measureUnit}. ${groups.length > 0 ? 'Норму для группы меняют в карточке материала, ' : ''}своё число — в поле.`
+              : plantCare
+                ? 'Группы растений не выбраны или без площади: выберите группу с площадью либо укажите расход на 1 раз вручную. Пустое поле — без расчёта.'
+                : 'Укажите расход на 1 раз по инструкции на объекте (масло, средство для техники). Пустое поле — без расчёта.'}
         </p>
         <label className="field span">
           Требуется на сезон
@@ -712,9 +617,8 @@ function WorkForm({
   const [leadDays, setLeadDays] = useState(String(work?.condition?.type === 'beforeAutumnFrost' ? work.condition.leadDays : 7))
   const [note, setNote] = useState(work?.note ?? '')
   const [consumableIds, setConsumableIds] = useState<string[]>(work?.consumableIds ?? [])
-  const [rateText, setRateText] = useState<Record<string, string>>(() =>
-    Object.fromEntries(Object.entries(work?.consumableRates ?? {}).map(([id, rate]) => [id, String(rate.quantity)])),
-  )
+  /** Только то, что пользователь ввёл в поле «На 1 раз» при открытом редакторе; остальное берётся из работы. */
+  const [rateText, setRateText] = useState<Record<string, string>>({})
   const [rateUnits, setRateUnits] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.entries(work?.consumableRates ?? {}).map(([id, rate]) => [id, rate.unit ?? ''])),
   )
@@ -742,8 +646,15 @@ function WorkForm({
       : `Только для этой работы: у вида работы «${workKind}» в справочнике — ${plantCareLabel(isPlantCareKind(workKind, settings.nonPlantWorkKinds)).toLowerCase()}.`
   /** Блок групп растений скрыт у работ дома и хозяйства, пока группы не выбраны и его не попросили показать. */
   const showPlantBlock = shownPlantCare || plantGroupIds.length > 0 || showPlantGroups
-  /** Материал, чья инструкция совпадает со сроками работы. */
-  const timingSource = consumables.find((item) => consumableIds.includes(item.id) && instructionHint(item, timing, today)?.matches)
+  const chosenMaterials = consumables.filter((item) => consumableIds.includes(item.id))
+  /** Материал, чьи сроки по инструкции совпадают со сроками работы. */
+  const timingSource = chosenMaterials.find((item) => hasInstructionDates(item) && instructionHint(item, timing, today)?.matches)
+  /** Материал, чьё число внесений взято в работу с месяцами по порядку от текущего. */
+  const spreadSource = chosenMaterials.find((item) => {
+    if (hasInstructionDates(item)) return false
+    const suggested = instructionTiming(item, today)
+    return !!suggested && sameTiming(timing, suggested)
+  })
   const rated = rateAreas(
     plantGroups.filter((group) => plantGroupIds.includes(group.id)).map((group) => ({ name: group.name, areaM2: group.areaM2 })),
     objects.filter((object) => objectIds.includes(object.id)).map((object) => ({ name: object.name, areaM2: object.areaM2 })),
@@ -754,6 +665,19 @@ function WorkForm({
     const item = consumables.find((entry) => entry.id === id)
     return item ? stockText(packagesFromStore(item.stockQuantity, item)) : ''
   }
+
+  /**
+   * Число в поле «На 1 раз»: введённое вручную или записанное в работе как своё.
+   * Раньше при сохранении работа запоминала и расчёт «площадь × норма материала» — он не считается своим, расход считается по группам заново.
+   */
+  const storedAreas = workRateAreas(work ?? { plantGroupIds: [], objectIds: [] }, plantGroups, objects).areas
+  const rateTextOf = (id: string): string => {
+    if (id in rateText) return rateText[id]
+    const stored = work?.consumableRates?.[id]
+    const item = consumables.find((entry) => entry.id === id)
+    return stored && (!item || isOwnRate(stored, item, storedAreas)) ? String(stored.quantity) : ''
+  }
+  const shownRates = Object.fromEntries(consumableIds.map((id) => [id, rateTextOf(id)]))
 
   /** next — сроки, которые нужно записать, если они отличаются от полей формы: например, только что взятые из инструкции. */
   const buildInput = (ids: string[], active: boolean, next: WorkTiming = timing): DocInput<PlanWork> | undefined => {
@@ -767,26 +691,11 @@ function WorkForm({
       return undefined
     }
     setError('')
+    // Своим расходом считается только число, введённое вручную: расчёт по группам работа делает заново при каждом открытии.
     const consumableRates = Object.fromEntries(
       ids.flatMap((id) => {
-        const manual = parseQuantity(rateText[id] ?? '')
-        if (manual) return [[id, { quantity: manual, unit: rateUnits[id] || undefined }]]
-        const item = consumables.find((entry) => entry.id === id)
-        if (!item?.ratePerM2) return []
-        const auto = purchasePlan({
-          unit: item.unit,
-          ratePerM2: item.ratePerM2,
-          rateUnit: item.rateUnit,
-          applications: 1,
-          packQuantity: item.packQuantity,
-          packUnit: item.packUnit,
-          areas: rated.areas,
-          areaKind: rated.areaKind,
-          usedThisYear: 0,
-          pastUsage: [],
-        })
-        if (auto.perUse === undefined) return []
-        return [[id, { quantity: auto.perUse, unit: auto.measureUnit || item.unit }]]
+        const manual = parseQuantity(rateTextOf(id))
+        return manual ? [[id, { quantity: manual, unit: rateUnits[id] || undefined }]] : []
       }),
     )
     const { recurrence: repeats, conditionType: conditionKind, conditionLabel: text } = next
@@ -864,8 +773,8 @@ function WorkForm({
   }
 
   /** График из инструкции материала — в работу. Записанная работа сохраняется сразу, новая — вместе с остальным. */
-  const takeInstruction = async (item: Consumable) => {
-    const next = instructionTiming(item, today)
+  const takeInstruction = async (item: Consumable, action: InstructionAction) => {
+    const next = action.kind === 'add' ? timingWithAddedTerms(timing, action.terms, today) : instructionTiming(item, today)
     if (!next) return
     if (workId && revision && !(await writeWork(consumableIds, undefined, next))) return
     applyTiming(next)
@@ -945,6 +854,11 @@ function WorkForm({
       <h3 className="block-title">Сроки проведения</h3>
       <div className="timing-block">
         {timingSource && <p className="hint">Сроки совпадают с инструкцией «{timingSource.name}».</p>}
+        {spreadSource && (
+          <p className="hint">
+            Число внесений как в инструкции «{spreadSource.name}»; месяцы расставлены по порядку с текущего — поправьте их под свою инструкцию.
+          </p>
+        )}
         {recurrence === 'yearly' && (
           <label className="field">
             Условие по срокам
@@ -1089,7 +1003,7 @@ function WorkForm({
         onSave={saveStock}
         onRemove={removeMaterial}
         onEdit={openMaterial}
-        rates={rateText}
+        rates={shownRates}
         rateUnits={rateUnits}
         units={settings.consumableUnits}
         onRate={(id, value) => setRateText((current) => ({ ...current, [id]: value }))}

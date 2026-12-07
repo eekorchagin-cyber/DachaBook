@@ -1,13 +1,20 @@
 import type { Consumable, DocInput, PlanTemplate, PlanTemplateItem, PlanWork } from './types'
+import { isOwnRate, type RatedArea } from './workMaterials'
 
-/** Снимок работ плана в элементы шаблона; нормы материалов — по названию. */
-export function itemsFromPlanWorks(works: PlanWork[], consumables: Consumable[]): PlanTemplateItem[] {
+/**
+ * Снимок работ плана в элементы шаблона; свой расход материалов — по названию.
+ * areasOf — площади работы: с ними в шаблон не попадает расчёт «площадь × норма материала», у другой группы он будет свой.
+ */
+export function itemsFromPlanWorks(works: PlanWork[], consumables: Consumable[], areasOf?: (work: PlanWork) => RatedArea[]): PlanTemplateItem[] {
   const byId = new Map(consumables.map((item) => [item.id, item]))
   return works.map((work) => {
     const consumableRatesByName: PlanTemplateItem['consumableRatesByName'] = {}
     for (const [id, rate] of Object.entries(work.consumableRates ?? {})) {
-      const name = byId.get(id)?.name?.trim()
-      if (name) consumableRatesByName[name] = { quantity: rate.quantity, unit: rate.unit }
+      const material = byId.get(id)
+      const name = material?.name?.trim()
+      if (!material || !name) continue
+      if (areasOf && !isOwnRate(rate, material, areasOf(work))) continue
+      consumableRatesByName[name] = { quantity: rate.quantity, unit: rate.unit }
     }
     return {
       title: work.title,
@@ -24,10 +31,10 @@ export function itemsFromPlanWorks(works: PlanWork[], consumables: Consumable[])
   })
 }
 
-/** Вход для создания плановых работ из шаблона: группа и объекты подставляются на месте. */
+/** Вход для создания плановых работ из шаблона: группа и объекты подставляются на месте. areas — площади новых групп: старый расчёт по площади прежней группы не переносится. */
 export function planWorksFromTemplate(
   template: Pick<PlanTemplate, 'items'>,
-  options: { plantGroupIds: string[]; objectIds?: string[]; consumables: Consumable[] },
+  options: { plantGroupIds: string[]; objectIds?: string[]; consumables: Consumable[]; areas?: RatedArea[] },
 ): DocInput<PlanWork>[] {
   const byName = new Map(options.consumables.filter((item) => !item.deletedAt).map((item) => [item.name.trim().toLowerCase(), item]))
   return template.items.map((item) => {
@@ -37,6 +44,7 @@ export function planWorksFromTemplate(
       const match = byName.get(name.trim().toLowerCase())
       if (!match) continue
       consumableIds.push(match.id)
+      if (options.areas && !isOwnRate(rate, match, options.areas)) continue
       consumableRates[match.id] = { quantity: rate.quantity, unit: rate.unit }
     }
     return {

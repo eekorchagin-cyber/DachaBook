@@ -53,6 +53,32 @@ describe('шаблоны плана', () => {
     expect(items[0]).not.toHaveProperty('doneDates')
   })
 
+  it('в шаблон переносится только свой расход, а не расчёт по площади прежней группы', () => {
+    const fertilizer = { ...meta, id: 'f1', name: 'Азофоска', unit: 'кг', ratePerM2: 50, rateUnit: 'г', active: true } as Consumable
+    const work = {
+      ...meta,
+      title: 'Подкормка газона',
+      objectIds: [],
+      plantGroupIds: ['g1'],
+      recurrence: 'yearly',
+      periods: [{ month: 5 }],
+      consumableIds: ['f1'],
+      consumableRates: { f1: { quantity: 5, unit: 'кг' } },
+      seasons: {},
+      active: true,
+    } as PlanWork
+    const areasOf = () => [{ name: 'Газон', areaM2: 100 }]
+    expect(itemsFromPlanWorks([work], [fertilizer], areasOf)[0]).not.toHaveProperty('consumableRatesByName')
+    expect(itemsFromPlanWorks([{ ...work, consumableRates: { f1: { quantity: 7, unit: 'кг' } } }], [fertilizer], areasOf)[0]).toMatchObject({
+      consumableRatesByName: { Азофоска: { quantity: 7, unit: 'кг' } },
+    })
+
+    const template = { items: [{ title: 'Подкормка', recurrence: 'yearly' as const, periods: [{ month: 5 }], consumableRatesByName: { Азофоска: { quantity: 5, unit: 'кг' } } }] }
+    const inputs = planWorksFromTemplate(template, { plantGroupIds: ['g2'], consumables: [fertilizer], areas: [{ name: 'Новый газон', areaM2: 100 }] })
+    expect(inputs[0]).toMatchObject({ consumableIds: ['f1'] })
+    expect((inputs[0] as PlanWork).consumableRates).toEqual({})
+  })
+
   it('применяет шаблон к группе и подставляет материалы по названию', () => {
     const lime = {
       ...meta,

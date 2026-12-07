@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { repo } from '../app/store'
 import { itemsFromPlanWorks, planWorksFromTemplate } from '../domain/planTemplates'
 import type { PlanTemplate, PlanWork, PlantGroup } from '../domain/types'
+import { workRateAreas } from '../domain/workMaterials'
 import { errorText } from '../lib/format'
 import { db } from '../storage/db'
 import { EmptyState, Screen } from '../ui/Screen'
@@ -40,10 +41,14 @@ function CreateTemplateForm({
       setError(mode === 'group' ? 'У выбранной группы нет работ в плане.' : 'Отметьте хотя бы одну работу.')
       return
     }
-    const consumables = await db.consumables.toArray()
+    const [consumables, objects] = await Promise.all([db.consumables.toArray(), db.objects.toArray()])
     await repo.create('planTemplates', {
       name: title,
-      items: itemsFromPlanWorks(selected, consumables),
+      items: itemsFromPlanWorks(
+        selected,
+        consumables,
+        (work) => workRateAreas(work, groups, objects).areas,
+      ),
       active: true,
     })
     onClose()
@@ -114,7 +119,12 @@ function ApplyTemplateForm({ template, groups, onClose }: { template: PlanTempla
     const selected = groups.filter((group) => groupIds.includes(group.id))
     const objectIds = [...new Set(selected.flatMap((group) => group.objectIds ?? []))]
     const consumables = await db.consumables.filter((item) => !item.deletedAt).toArray()
-    const inputs = planWorksFromTemplate(template, { plantGroupIds: groupIds, objectIds, consumables })
+    const inputs = planWorksFromTemplate(template, {
+      plantGroupIds: groupIds,
+      objectIds,
+      consumables,
+      areas: selected.map((group) => ({ name: group.name, areaM2: group.areaM2 })),
+    })
     for (const input of inputs) await repo.create('planWorks', input)
     alert(`Добавлено работ: ${inputs.length}.`)
     onClose()

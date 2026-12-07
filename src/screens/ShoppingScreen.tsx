@@ -2,9 +2,10 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { repo } from '../app/store'
 import { SHOPPING_STATUS, shoppingPackText, shoppingQuantityText, shoppingVoimiText } from '../domain/shopping'
 import type { ShoppingDraft } from '../domain/shopping'
-import { buyPackages, packagesFromStore, purchasePlan, rateAreas } from '../domain/purchases'
+import { buyPackages, packagesFromStore } from '../domain/purchases'
 import { workTimes } from '../domain/applications'
 import { todayAtSite } from '../domain/dates'
+import { ownWorkRate, workMaterialPlan, workRateAreas } from '../domain/workMaterials'
 import { addToShoppingList } from '../plan/shoppingActions'
 import { db } from '../storage/db'
 import { EmptyState, Screen } from '../ui/Screen'
@@ -57,25 +58,13 @@ async function draftsFromPlan(): Promise<ShoppingDraft[]> {
   const drafts = new Map<string, ShoppingDraft>()
   for (const work of works) {
     const times = workTimes(work, today)
-    const rated = rateAreas(
-      groups.filter((group) => work.plantGroupIds.includes(group.id)).map((group) => ({ name: group.name, areaM2: group.areaM2 })),
-      objects.filter((object) => work.objectIds.includes(object.id)).map((object) => ({ name: object.name, areaM2: object.areaM2 })),
-    )
+    const rated = workRateAreas(work, groups, objects)
     for (const id of work.consumableIds ?? []) {
       const item = byId.get(id)
       if (!item) continue
-      const plan = purchasePlan({
-        unit: item.unit,
-        ratePerM2: item.ratePerM2,
-        rateUnit: item.rateUnit,
-        applications: times,
-        packQuantity: item.packQuantity,
-        packUnit: item.packUnit,
-        areas: rated.areas,
-        areaKind: rated.areaKind,
-        usedThisYear: 0,
-        pastUsage: [],
-      })
+      // Тот же расчёт, что в карточке работы: свой расход, иначе нормы связей групп и кратность в них.
+      const own = ownWorkRate(work, item, rated.areas)
+      const plan = workMaterialPlan(item, times, rated.areas, rated.areaKind, rated.linked, work.workKind ?? '', own ? String(own.quantity) : '')
       const packs = item.packQuantity ? plan.unitsNeed : undefined
       const buy = buyPackages(packs, packagesFromStore(item.stockQuantity, item))
       if (!(buy && buy > 0)) continue

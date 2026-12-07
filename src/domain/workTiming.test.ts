@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { scheduleShortText } from './labels'
-import { emptyTiming, hasInstructionDates, instructionHint, instructionTiming, sameTiming, spreadMonths, termsWord, timesSourceText, timingText, timingTimes } from './workTiming'
+import {
+  emptyTiming,
+  hasInstructionDates,
+  instructionHint,
+  instructionTiming,
+  sameTiming,
+  spreadMonths,
+  termsWord,
+  timingText,
+  timingTimes,
+  timingWithAddedTerms,
+  timesSourceText,
+  type WorkTiming,
+} from './workTiming'
 
 const TODAY = '2026-12-06'
 const byDates = { applications: 3, instructionRecurrence: 'yearly' as const, instructionPeriods: [{ month: 5 }, { month: 6, week: 2 }, { month: 7 }] }
@@ -109,8 +122,30 @@ describe('текст предложения', () => {
   it('подсказка знает, взяты ли сроки в работу', () => {
     const dated = instructionTiming(byDates, TODAY)!
     expect(instructionHint(byDates, dated, TODAY)).toEqual({ text: '3 раза за сезон: май; июн, нед. 2; июл', dated: true, count: 3, matches: true })
-    expect(instructionHint(byCount, dated, TODAY)).toEqual({ text: '3 раза за сезон: дек; янв; фев', dated: false, count: 3, matches: false })
+    expect(instructionHint(byDates, { ...dated, periods: [{ month: 5 }] }, TODAY)).toMatchObject({ matches: false, action: { kind: 'take' } })
     expect(instructionHint({ applications: 1 }, dated, TODAY)).toBeUndefined()
+  })
+
+  it('инструкция с числом без дат считается взятой, когда сроков в работе столько же', () => {
+    const own = { recurrence: 'yearly', periods: [{ month: 5 }, { month: 6 }, { month: 7 }], rhythm: 'weeks', conditionType: '', conditionLabel: '' } as WorkTiming
+    expect(instructionHint(byCount, own, TODAY)).toEqual({ text: '3 раза за сезон', dated: false, count: 3, matches: true })
+  })
+
+  it('инструкция с числом предлагает только недостающие сроки', () => {
+    const one = { recurrence: 'yearly', periods: [{ month: 5 }], rhythm: 'weeks', conditionType: '', conditionLabel: '' } as WorkTiming
+    expect(instructionHint(byCount, one, TODAY)).toMatchObject({ matches: false, action: { kind: 'add', terms: 2 } })
+    const empty = { ...one, periods: [] } as WorkTiming
+    expect(instructionHint(byCount, empty, TODAY)).toMatchObject({ action: { kind: 'add', terms: 3 } })
+    const many = { ...one, periods: [{ month: 1 }, { month: 2 }, { month: 3 }, { month: 4 }] } as WorkTiming
+    expect(instructionHint(byCount, many, TODAY)).toMatchObject({ matches: false, action: undefined })
+    const season = { ...one, recurrence: 'season', periods: [], schedule: bySchedule.instructionSchedule } as WorkTiming
+    expect(instructionHint(byCount, season, TODAY)).toMatchObject({ matches: false, action: undefined })
+  })
+
+  it('«Добавить N сроков» дополняет работу, а не заменяет её сроки', () => {
+    const november = { recurrence: 'yearly', periods: [{ month: 11 }], rhythm: 'weeks', conditionType: '', conditionLabel: '' } as WorkTiming
+    expect(timingWithAddedTerms(november, 2, TODAY).periods).toEqual([{ month: 11 }, { month: 12 }, { month: 1 }])
+    expect(timingWithAddedTerms({ ...november, periods: [] }, 3, TODAY).periods).toEqual([{ month: 12 }, { month: 1 }, { month: 2 }])
   })
 })
 
