@@ -12,9 +12,11 @@ interface ListEditorProps {
   /** Ссылка у пункта, например на связки вида работ. */
   hrefFor?: (item: string) => string
   hrefLabel?: string
+  /** Отметка у каждого пункта отдельной строкой, например «уход за растениями» у вида работ. */
+  mark?: { label: string; isMarked: (item: string) => boolean; onMark: (item: string, marked: boolean) => Promise<void> }
 }
 
-function ItemRow(props: { item: string; items: string[]; index: number } & Pick<ListEditorProps, 'onRename' | 'onRemove' | 'hrefFor' | 'hrefLabel'>) {
+function ItemRow(props: { item: string; items: string[]; index: number } & Pick<ListEditorProps, 'onRename' | 'onRemove' | 'hrefFor' | 'hrefLabel' | 'mark'>) {
   const { item, items, index } = props
   const [value, setValue] = useState(item)
   const [error, setError] = useState<string | null>(null)
@@ -31,8 +33,8 @@ function ItemRow(props: { item: string; items: string[]; index: number } & Pick<
     if (!(await props.onRename(item, next))) setValue(item)
   }
 
-  return (
-    <li className="dictionary-row">
+  const name = (
+    <>
       <input
         aria-label={`Пункт ${index + 1}`}
         value={value}
@@ -54,6 +56,23 @@ function ItemRow(props: { item: string; items: string[]; index: number } & Pick<
       <button type="button" className="icon-button" aria-label={`Убрать «${item}»`} onClick={() => void props.onRemove(item)}>
         ×
       </button>
+    </>
+  )
+
+  return (
+    <li className={props.mark ? 'dictionary-row with-mark' : 'dictionary-row'}>
+      {props.mark ? <div className="dictionary-name">{name}</div> : name}
+      {props.mark && (
+        <label className="dictionary-mark">
+          <input
+            type="checkbox"
+            aria-label={`${props.mark.label}: «${item}»`}
+            checked={props.mark.isMarked(item)}
+            onChange={(event) => void props.mark?.onMark(item, event.target.checked)}
+          />
+          {props.mark.label}
+        </label>
+      )}
       {error && <span className="error">{error}</span>}
     </li>
   )
@@ -80,7 +99,7 @@ export function ListEditor(props: ListEditorProps) {
     <div className="dictionary">
       <ul className="dictionary-list" aria-label={props.label}>
         {props.items.map((item, index) => (
-          <ItemRow key={item} item={item} items={props.items} index={index} onRename={props.onRename} onRemove={props.onRemove} hrefFor={props.hrefFor} hrefLabel={props.hrefLabel} />
+          <ItemRow key={item} item={item} items={props.items} index={index} onRename={props.onRename} onRemove={props.onRemove} hrefFor={props.hrefFor} hrefLabel={props.hrefLabel} mark={props.mark} />
         ))}
       </ul>
       <div className="dictionary-row">

@@ -60,6 +60,17 @@ export function scheduleText(schedule: SeasonSchedule): string {
   return `${rhythm}${time}, ${bound}`
 }
 
+/** Короткая подпись окна сезона для подсказок: шаг и границы дат, без пояснений. */
+export function scheduleShortText(schedule: SeasonSchedule): string {
+  const crosses = schedule.toMonth * 40 + schedule.toDay < schedule.fromMonth * 40 + schedule.fromDay
+  const rhythm = schedule.weekdays?.length
+    ? `по ${[...schedule.weekdays].sort((a, b) => a - b).map((day) => WEEKDAYS_SHORT[day - 1]).join(', ')}`
+    : schedule.everyWeeks === 1
+      ? 'каждую неделю'
+      : `каждые ${schedule.everyWeeks ?? 1} нед.`
+  return `${rhythm}, с ${schedule.fromDay} ${MONTHS_SHORT[schedule.fromMonth - 1]} по ${schedule.toDay} ${MONTHS_SHORT[schedule.toMonth - 1]}${crosses ? ' следующего года' : ''}`
+}
+
 export const WEATHER_CONDITIONS: Record<WeatherCondition, { icon: string; label: string }> = {
   clear: { icon: '☀️', label: 'солнце' },
   cloudy: { icon: '☁️', label: 'облачно' },

@@ -12,6 +12,7 @@ export function itemsFromPlanWorks(works: PlanWork[], consumables: Consumable[])
     return {
       title: work.title,
       workKind: work.workKind,
+      plantCare: work.plantCare,
       note: work.note,
       recurrence: work.recurrence,
       periods: work.periods,
@@ -41,6 +42,7 @@ export function planWorksFromTemplate(
     return {
       title: item.title,
       workKind: item.workKind,
+      plantCare: item.plantCare,
       objectIds: options.objectIds ?? [],
       plantGroupIds: options.plantGroupIds,
       note: item.note,

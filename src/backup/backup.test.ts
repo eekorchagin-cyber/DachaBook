@@ -36,6 +36,7 @@ async function filled() {
     active: true,
   })
   await database.settings.put({ key: 'workKinds', value: ['Подкормка', 'Свой вид'] })
+  await database.settings.put({ key: 'nonPlantWorkKinds', value: ['Свой вид'] })
   await database.settings.put({ key: 'authorName', value: 'Егор' })
   await database.settings.put({ key: 'plotAddress', value: 'СНТ «Пример», участок 1' })
   await database.settings.put({ key: 'plotLocation', value: { latitude: 55.75, longitude: 37.62 } })
@@ -77,6 +78,15 @@ describe('резервная копия', () => {
     expect((await target.settings.get('plotAddress'))?.value).toBe('СНТ «Пример», участок 1')
     expect((await target.settings.get('plotLocation'))?.value).toEqual({ latitude: 55.75, longitude: 37.62 })
     expect((await target.settings.get('plotPhotoId'))?.value).toBe(source.photo.id)
+    expect((await target.settings.get('nonPlantWorkKinds'))?.value).toEqual(['Свой вид'])
+  })
+
+  it('отметки видов из копии не затирают свои, если они уже настроены здесь', async () => {
+    const source = await filled()
+    const target = new DiaryDatabase(`marks-${crypto.randomUUID()}`)
+    await target.settings.put({ key: 'nonPlantWorkKinds', value: ['Полив'] })
+    await restoreBackup(target, await bytes((await buildBackup(source.database, 'test')).blob))
+    expect((await target.settings.get('nonPlantWorkKinds'))?.value).toEqual(['Полив'])
   })
 
   it('правка в копии применяется, правка здесь не затирается, расхождение попадает в отчёт', async () => {

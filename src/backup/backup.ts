@@ -57,13 +57,12 @@ utilityMeters/ — счётчики воды, электричества, газ
 utilityReadings/ — показания счётчиков (нарастающий итог на дату).
 files/ — описания фото и вложений; files/originals/ — оригиналы без изменений; files/thumbs/ — уменьшенные копии.
 settings/shared.json — общие настройки дневника (справочники видов работ и единиц, адрес, координаты и фото участка).
-
 У каждой записи: id (UUID), schemaVersion, revision (UUID редакции), baseRevision, createdAt/updatedAt, createdBy/updatedBy,
 deletedAt (если в корзине) и checksum — SHA-256 содержимого без служебных полей.
 Пароли, токены и личные настройки устройства в копию не входят.
 `
 
-const SHARED_SETTINGS = ['workKinds', 'workKindRenames', 'consumableUnits', 'consumableKinds', 'workConditions', 'plotAddress', 'plotLocation', 'plotPhotoId']
+const SHARED_SETTINGS = ['workKinds', 'workKindRenames', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions', 'plotAddress', 'plotLocation', 'plotPhotoId']
 
 function extension(fileName: string): string {
   const match = fileName.match(/\.[A-Za-z0-9]{1,8}$/)
@@ -268,14 +267,19 @@ export async function restoreBackup(database: DiaryDatabase, data: ArrayBuffer):
 
   const shared = entries['settings/shared.json']
   if (shared) {
-    const incoming = JSON.parse(strFromU8(shared)) as Partial<Pick<AppSettings, 'workKinds' | 'workKindRenames' | 'consumableUnits' | 'consumableKinds' | 'workConditions' | 'plotAddress' | 'plotLocation' | 'plotPhotoId'>>
+    const incoming = JSON.parse(strFromU8(shared)) as Partial<
+      Pick<AppSettings, 'workKinds' | 'workKindRenames' | 'nonPlantWorkKinds' | 'consumableUnits' | 'consumableKinds' | 'workConditions' | 'plotAddress' | 'plotLocation' | 'plotPhotoId'>
+    >
     const local = async <K extends keyof AppSettings>(key: K) => ((await database.settings.get(key))?.value as AppSettings[K] | undefined) ?? DEFAULT_SETTINGS[key]
     if (incoming.plotAddress && !(await database.settings.get('plotAddress'))?.value) await database.settings.put({ key: 'plotAddress', value: incoming.plotAddress })
     if (incoming.plotLocation && !(await database.settings.get('plotLocation'))?.value) await database.settings.put({ key: 'plotLocation', value: incoming.plotLocation })
     if (incoming.plotPhotoId && !(await database.settings.get('plotPhotoId'))?.value) await database.settings.put({ key: 'plotPhotoId', value: incoming.plotPhotoId })
+    // Отметки видов — свойство, а не список: из копии они приходят целиком, пока здесь их не настраивали.
+    const marksRow = await database.settings.get('nonPlantWorkKinds')
     const current: DictionarySnapshot = {
       updatedAt: '',
       workKinds: await local('workKinds'),
+      nonPlantWorkKinds: marksRow ? await local('nonPlantWorkKinds') : (incoming.nonPlantWorkKinds ?? DEFAULT_SETTINGS.nonPlantWorkKinds),
       workKindRenames: await local('workKindRenames'),
       consumableUnits: await local('consumableUnits'),
       consumableKinds: await local('consumableKinds'),
@@ -284,6 +288,7 @@ export async function restoreBackup(database: DiaryDatabase, data: ArrayBuffer):
     const merged = mergeDictionaries(current, {
       updatedAt: '',
       workKinds: incoming.workKinds ?? [],
+      nonPlantWorkKinds: incoming.nonPlantWorkKinds ?? [],
       workKindRenames: incoming.workKindRenames ?? {},
       consumableUnits: incoming.consumableUnits ?? [],
       consumableKinds: incoming.consumableKinds ?? [],
@@ -291,7 +296,7 @@ export async function restoreBackup(database: DiaryDatabase, data: ArrayBuffer):
     })
     await database.settings.bulkPut([
       { key: 'workKinds', value: merged.workKinds },
-      { key: 'workKindRenames', value: merged.workKindRenames },
+      { key: 'nonPlantWorkKinds', value: merged.nonPlantWorkKinds },
       { key: 'consumableUnits', value: merged.consumableUnits },
       { key: 'consumableKinds', value: merged.consumableKinds },
       { key: 'workConditions', value: merged.workConditions },

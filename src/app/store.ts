@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { UNITS } from '../domain/consumables'
-import { sortAlphabet } from '../domain/dictionaries'
+import { applyRenames, sortAlphabet } from '../domain/dictionaries'
 import type { PlotLocation } from '../domain/location'
 import { db } from '../storage/db'
 import { Repository } from '../storage/repository'
@@ -18,6 +18,8 @@ export interface AppSettings {
   workKinds: string[]
   /** Прежние названия видов работ → новые: подсказки импорта знают о переименованиях. */
   workKindRenames: Record<string, string>
+  /** Виды работ «Дом, техника, хозяйство»: уход за растениями к ним не относится. Остальные виды — уход за растениями. */
+  nonPlantWorkKinds: string[]
   consumableUnits: string[]
   /** Виды расходных материалов: удобрение, масло, бытовая химия. Без остатков и норм. */
   consumableKinds: string[]
@@ -57,6 +59,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     'Прочее',
   ],
   workKindRenames: {},
+  nonPlantWorkKinds: ['Прочее', 'Уборка листвы и мусора', 'Уборка снега', 'Хозяйственные работы'],
   consumableUnits: UNITS,
   consumableKinds: ['Удобрение', 'Средство защиты', 'Семена и посадочный материал', 'Горюче-смазочные', 'Бытовая химия'],
   workConditions: ['Снег сошёл', 'Почва просохла', 'Как только просохнет почва после таяния снега'],
@@ -76,9 +79,9 @@ export async function getSetting<K extends keyof AppSettings>(key: K): Promise<A
   return (row?.value as AppSettings[K] | undefined) ?? DEFAULT_SETTINGS[key]
 }
 
-const DICTIONARY_KEYS = ['workKinds', 'workKindRenames', 'consumableUnits', 'consumableKinds', 'workConditions'] as const
+const DICTIONARY_KEYS = ['workKinds', 'workKindRenames', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions'] as const
 
-const SORTED_LISTS = ['workKinds', 'consumableUnits', 'consumableKinds', 'workConditions'] as const
+const SORTED_LISTS = ['workKinds', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions'] as const
 
 export async function setSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]): Promise<void> {
   const stored = (SORTED_LISTS as readonly string[]).includes(key) ? sortAlphabet(value as string[]) : value
@@ -98,6 +101,8 @@ export function useSettings(): AppSettings | undefined {
     settings.consumableUnits = sortAlphabet(settings.consumableUnits)
     settings.consumableKinds = sortAlphabet(settings.consumableKinds)
     settings.workConditions = sortAlphabet(settings.workConditions)
+    // Вид могли переименовать до того, как у видов появилась отметка: старое название в списке ведёт к новому.
+    settings.nonPlantWorkKinds = sortAlphabet(applyRenames(settings.nonPlantWorkKinds, settings.workKindRenames))
     const program = settings.labelProgram
     settings.labelProgram = {
       name: typeof program?.name === 'string' ? program.name : '',

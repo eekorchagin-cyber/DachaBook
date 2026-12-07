@@ -54,6 +54,8 @@ export function mergeItems(current: string[], incoming: string[]): string[] {
 export interface DictionarySnapshot {
   updatedAt: string
   workKinds: string[]
+  /** Виды работ «Дом, техника, хозяйство»: уход за растениями к ним не относится. */
+  nonPlantWorkKinds: string[]
   workKindRenames: Record<string, string>
   consumableUnits: string[]
   consumableKinds: string[]
@@ -66,7 +68,7 @@ function unionLists(current: string[], incoming: string[]): string[] {
   return mergeItems(current, incoming)
 }
 
-function applyRenames(names: string[], renames: Record<string, string>): string[] {
+export function applyRenames(names: string[], renames: Record<string, string>): string[] {
   const next: string[] = []
   for (const name of names) {
     const resolved = resolveRename(renames, name)
@@ -81,6 +83,7 @@ export function mergeDictionaries(local: DictionarySnapshot, remote: DictionaryS
     return {
       ...local,
       workKinds: sortAlphabet(local.workKinds),
+      nonPlantWorkKinds: sortAlphabet(local.nonPlantWorkKinds),
       consumableUnits: sortAlphabet(local.consumableUnits),
       consumableKinds: sortAlphabet(local.consumableKinds),
       workConditions: sortAlphabet(local.workConditions),
@@ -91,6 +94,10 @@ export function mergeDictionaries(local: DictionarySnapshot, remote: DictionaryS
   return {
     updatedAt: local.updatedAt > remote.updatedAt ? local.updatedAt : remote.updatedAt,
     workKinds: sortAlphabet(applyRenames(unionLists(local.workKinds, remote.workKinds), renames)),
+    // Отметка — свойство вида, а не список: объединение вернуло бы снятую отметку. Действуют отметки с того устройства, где справочники менялись позже.
+    nonPlantWorkKinds: sortAlphabet(
+      applyRenames(localNewer || !remote.nonPlantWorkKinds ? local.nonPlantWorkKinds : remote.nonPlantWorkKinds, renames),
+    ),
     workKindRenames: renames,
     consumableUnits: sortAlphabet(unionLists(local.consumableUnits, remote.consumableUnits)),
     consumableKinds: sortAlphabet(unionLists(local.consumableKinds, remote.consumableKinds)),
@@ -102,6 +109,7 @@ export function sameDictionaries(a: DictionarySnapshot, b: DictionarySnapshot): 
   const list = (left: string[], right: string[]) => left.length === right.length && left.every((item, index) => item === right[index])
   return (
     list(a.workKinds, b.workKinds) &&
+    list(a.nonPlantWorkKinds, b.nonPlantWorkKinds ?? []) &&
     list(a.consumableUnits, b.consumableUnits) &&
     list(a.consumableKinds, b.consumableKinds) &&
     list(a.workConditions, b.workConditions) &&

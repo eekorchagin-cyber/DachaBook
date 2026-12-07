@@ -277,6 +277,8 @@ export interface SeasonSchedule {
 export interface PlanWork extends DocMeta {
   title: string
   workKind?: string
+  /** Уход за растениями. Пусто — как у вида работы в справочнике: работа следует справочнику. */
+  plantCare?: boolean
   objectIds: string[]
   plantGroupIds: string[]
   note?: string
@@ -367,6 +369,7 @@ export interface ShoppingItem extends DocMeta {
 export interface PlanTemplateItem {
   title: string
   workKind?: string
+  plantCare?: boolean
   note?: string
   recurrence: PlanWork['recurrence']
   periods: PlanPeriod[]

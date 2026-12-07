@@ -13,8 +13,15 @@ export async function renameWorkKind(from: string, to: string): Promise<boolean>
   const consumables = (await db.consumables.toArray()).filter((item) => (item.plantUses ?? []).some((use) => use.workKind === from))
   for (const item of consumables) await repo.update('consumables', item.id, { plantUses: renamePlantUses(item.plantUses, from, to) }, item.revision)
   await setSetting('workKinds', (await getSetting('workKinds')).map((kind) => (kind === from ? to : kind)))
+  await setSetting('nonPlantWorkKinds', (await getSetting('nonPlantWorkKinds')).map((kind) => (kind === from ? to : kind)))
   await setSetting('workKindRenames', addRename(await getSetting('workKindRenames'), from, to))
   return true
+}
+
+/** Отметка вида работ в справочнике: уход за растениями или «Дом, техника, хозяйство». Работы этого вида следуют ей, пока в самой работе не выбрано иное. */
+export async function setWorkKindPlantCare(kind: string, plantCare: boolean): Promise<void> {
+  const marks = await getSetting('nonPlantWorkKinds')
+  await setSetting('nonPlantWorkKinds', plantCare ? marks.filter((item) => item !== kind) : marks.includes(kind) ? marks : [...marks, kind])
 }
 
 /** Удалённый вид работ остаётся в старых записях, но больше не предлагается. */

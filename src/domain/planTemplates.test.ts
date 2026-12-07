@@ -27,6 +27,7 @@ describe('шаблоны плана', () => {
       ...meta,
       title: 'Подкормка томатов',
       workKind: 'Подкормка',
+      plantCare: false,
       objectIds: ['o1'],
       plantGroupIds: ['g1'],
       recurrence: 'yearly',
@@ -43,6 +44,7 @@ describe('шаблоны плана', () => {
       expect.objectContaining({
         title: 'Подкормка томатов',
         workKind: 'Подкормка',
+        plantCare: false,
         recurrence: 'yearly',
         consumableRatesByName: { Известь: { quantity: 50, unit: 'г' } },
       }),
@@ -64,6 +66,8 @@ describe('шаблоны плана', () => {
         items: [
           {
             title: 'Подкормка томатов',
+            workKind: 'Прочее',
+            plantCare: true,
             recurrence: 'yearly',
             periods: [{ month: 5 }],
             consumableRatesByName: { известь: { quantity: 50, unit: 'г' } },
@@ -75,6 +79,8 @@ describe('шаблоны плана', () => {
     expect(inputs).toHaveLength(1)
     expect(inputs[0]).toMatchObject({
       title: 'Подкормка томатов',
+      workKind: 'Прочее',
+      plantCare: true,
       plantGroupIds: ['g2'],
       objectIds: ['o2'],
       consumableIds: ['c-new'],

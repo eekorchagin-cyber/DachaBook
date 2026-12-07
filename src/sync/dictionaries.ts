@@ -10,6 +10,7 @@ async function readLocal(database: DiaryDatabase): Promise<DictionarySnapshot> {
   return {
     updatedAt: await value('dictionariesUpdatedAt', ''),
     workKinds: await value('workKinds', DEFAULT_SETTINGS.workKinds),
+    nonPlantWorkKinds: await value('nonPlantWorkKinds', DEFAULT_SETTINGS.nonPlantWorkKinds),
     workKindRenames: await value('workKindRenames', {}),
     consumableUnits: await value('consumableUnits', DEFAULT_SETTINGS.consumableUnits),
     consumableKinds: await value('consumableKinds', DEFAULT_SETTINGS.consumableKinds),
@@ -20,6 +21,7 @@ async function readLocal(database: DiaryDatabase): Promise<DictionarySnapshot> {
 async function writeLocal(database: DiaryDatabase, file: DictionarySnapshot): Promise<void> {
   await database.settings.bulkPut([
     { key: 'workKinds', value: file.workKinds },
+    { key: 'nonPlantWorkKinds', value: file.nonPlantWorkKinds },
     { key: 'workKindRenames', value: file.workKindRenames },
     { key: 'consumableUnits', value: file.consumableUnits },
     { key: 'consumableKinds', value: file.consumableKinds },

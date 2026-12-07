@@ -1,6 +1,7 @@
-import { removeUnit, removeWorkKind, renameUnit, renameWorkKind } from '../app/dictionaries'
+import { removeUnit, removeWorkKind, renameUnit, renameWorkKind, setWorkKindPlantCare } from '../app/dictionaries'
 import { localPath, navigate } from '../app/router'
 import { DEFAULT_SETTINGS, getSetting, repo, setSetting, type AppSettings } from '../app/store'
+import { isPlantCareKind, PLANT_CARE_LABEL } from '../domain/plantCare'
 import { db } from '../storage/db'
 import { ListEditor } from '../ui/ListEditor'
 import { EmptyState, Screen } from '../ui/Screen'
@@ -77,6 +78,10 @@ export function DictionaryScreen({ kind, settings, query }: { kind: string; sett
           Нажмите на название, чтобы переименовать его (Enter — сохранить, Esc — отменить): вид работы изменится и во всех записях дневника, в плане и в связках с
           материалами. Убранный вид останется в старых записях. «Связи» открывает группы и материалы этого вида. Список и выпадающие списки идут по алфавиту.
         </p>
+        <p className="hint">
+          Отметка «{PLANT_CARE_LABEL}» — значение по умолчанию для работ этого вида: у работ дома, техники и хозяйства карточка не предлагает группы растений. В
+          отдельной работе отметку можно поменять.
+        </p>
         <ListEditor
           label="Виды работ"
           items={settings.workKinds}
@@ -87,6 +92,7 @@ export function DictionaryScreen({ kind, settings, query }: { kind: string; sett
           onRemove={removeWorkKind}
           hrefFor={(item) => `#/dictionaries/work-kinds?kind=${encodeURIComponent(item)}`}
           hrefLabel="Связи"
+          mark={{ label: PLANT_CARE_LABEL, isMarked: (item) => isPlantCareKind(item, settings.nonPlantWorkKinds), onMark: setWorkKindPlantCare }}
         />
       </Screen>
     )
