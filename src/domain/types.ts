@@ -20,7 +20,7 @@ export interface DocMeta {
 
 export type MetaKey = keyof DocMeta
 
-export type ObjectType = 'lawn' | 'garden' | 'beds' | 'plants' | 'place'
+export type ObjectType = 'lawn' | 'garden' | 'beds' | 'plants' | 'place' | 'equipment'
 
 export interface CareObject extends DocMeta {
   name: string
@@ -139,6 +139,9 @@ export interface Consumable extends DocMeta {
   /** Норма одного внесения на 1 м². Единица — rateUnit, иначе unit. Пример: 20 г/м² при учёте в кг. */
   ratePerM2?: number
   rateUnit?: string
+  /** Расход на 1 раз для оборудования без площади (уксус для бойлера, масло для косилки). Подставляется в работы без групп растений. */
+  perUseQuantity?: number
+  perUseUnit?: string
   /**
    * Сколько раз за сезон по инструкции (по умолчанию для связок с группами).
    * Если задан график инструкции — обычно совпадает с числом сроков/повторов графика.

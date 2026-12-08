@@ -73,11 +73,13 @@ export function DiaryScreen({ settings, initialFilter }: { settings: AppSettings
             Объект или место
             <select value={filter.objectId ?? ''} onChange={(event) => set({ objectId: event.target.value || undefined })}>
               <option value="">Все</option>
-              {objects.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
+              {objects
+                .filter((item) => item.type !== 'equipment')
+                .map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
             </select>
           </label>
           <label className="field">

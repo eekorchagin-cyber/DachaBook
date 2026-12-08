@@ -21,6 +21,9 @@ import { WorkLinks } from './WorkLinks'
 
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name, 'ru')
 
+/** Оборудование — те же записи объектов, но со своим типом и своей вкладкой: у него нет площади и оно не предлагается в дневнике и поливе. */
+const isEquipment = (object: { type?: ObjectType }) => object.type === 'equipment'
+
 function numberOrUndefined(value: string): number | undefined {
   const parsed = Number(value.replace(',', '.'))
   return value.trim() && Number.isFinite(parsed) ? parsed : undefined
@@ -63,11 +66,13 @@ function ObjectForm({ object, onClose }: { object?: CareObject; onClose: () => v
       <label className="field">
         Тип
         <select value={type} onChange={(event) => setType(event.target.value as ObjectType)}>
-          {Object.entries(OBJECT_TYPES).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
+          {Object.entries(OBJECT_TYPES)
+            .filter(([value]) => value !== 'equipment')
+            .map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
         </select>
       </label>
       <div className="row">
@@ -141,11 +146,95 @@ function ObjectForm({ object, onClose }: { object?: CareObject; onClose: () => v
 }
 
 function ObjectGroups({ objectId }: { objectId: string }) {
-  const groups = useLiveQuery(() => db.plantGroups.filter((group) => !group.deletedAt && group.objectIds.includes(objectId)).toArray(), [objectId]) ?? []
+  const groups = useLiveQuery(() => db.plantGroups.filter((group) => group.objectIds.includes(objectId)).toArray(), [objectId]) ?? []
   return (
     <p className="hint">
       Растения: {groups.length > 0 ? groups.map((group) => group.name).sort((a, b) => a.localeCompare(b, 'ru')).join(', ') : 'группы не привязаны'}. Привязка меняется на вкладке «Группы растений».
     </p>
+  )
+}
+
+/** Оборудование участка: газонокосилка, бойлер, насос. Работы и материалы привязываются на карточке оборудования. */
+function EquipmentForm({ object, onClose }: { object?: CareObject; onClose: () => void }) {
+  const [name, setName] = useState(object?.name ?? '')
+  const [description, setDescription] = useState(object?.description ?? '')
+  const [photoIds, setPhotoIds] = useState(object?.photoIds ?? [])
+  const [fileNotes, setFileNotes] = useState(object?.fileNotes ?? {})
+
+  const save = async (active = object?.active ?? true) => {
+    const input: DocInput<CareObject> = {
+      name: name.trim(),
+      type: 'equipment',
+      description: description.trim() || undefined,
+      photoIds,
+      fileNotes,
+      active,
+    }
+    if (object) await repo.update('objects', object.id, input, object.revision)
+    else await repo.create('objects', input)
+    onClose()
+  }
+
+  return (
+    <section className="card">
+      <h2>{object ? 'Изменить оборудование' : 'Новое оборудование'}</h2>
+      <label className="field">
+        Название (например, «Газонокосилка», «Бойлер»)
+        <input value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      <label className="field">
+        Описание (марка, модель, что обслуживать)
+        <GrowingTextarea aria-label="Описание оборудования" rows={2} value={description} onChange={setDescription} />
+      </label>
+      <h3 className="section-title">Фотографии</h3>
+      <PhotoFields ids={photoIds} notes={fileNotes} onChange={(ids, notes) => { setPhotoIds(ids); setFileNotes(notes) }} />
+      <p className="hint">Планируемые работы и расходные материалы привязываются к оборудованию кнопкой «Добавить работу» ниже; расход на 1 раз задаётся в самой работе или берётся из карточки материала.</p>
+      {object && <WorkLinks objectId={object.id} returnPath={`/objects?view=equipment&object=${object.id}`} />}
+      {object && <CopyLinkButton link={pageLink(`/objects?view=equipment&object=${object.id}`)} />}
+      <div className="actions">
+        <ActionButton disabled={!name.trim()} onRun={() => save()}>
+          Сохранить
+        </ActionButton>
+        {object && (
+          <ActionButton secondary onRun={() => save(!object.active)}>
+            {object.active ? 'В архив' : 'Вернуть из архива'}
+          </ActionButton>
+        )}
+        {object && (
+          <ActionButton
+            secondary
+            onRun={async () => {
+              const [events, works, zones, groups] = await Promise.all([
+                db.events.toArray(),
+                db.planWorks.toArray(),
+                db.wateringZones.toArray(),
+                db.plantGroups.toArray(),
+              ])
+              const blockers = objectDeleteBlockers({
+                objectId: object.id,
+                events,
+                works,
+                zones,
+                groups,
+                object,
+              })
+              if (blockers.length > 0) {
+                alert(`Нельзя удалить навсегда: ${blockers.join('; ')}. Сначала уберите связи или перенесите оборудование в архив.`)
+                return
+              }
+              if (!confirm(`Удалить «${object.name}» навсегда? Восстановить будет нельзя.`)) return
+              await purgeDoc(db, 'objects', object.id)
+              onClose()
+            }}
+          >
+            Удалить навсегда
+          </ActionButton>
+        )}
+        <button type="button" className="button secondary" onClick={onClose}>
+          Отмена
+        </button>
+      </div>
+    </section>
   )
 }
 
@@ -231,18 +320,19 @@ export function ObjectsScreen({
   initialObjectId,
   returnTo,
 }: {
-  initialView?: 'objects' | 'groups'
+  initialView?: 'objects' | 'groups' | 'equipment'
   fromDictionaries?: boolean
   initialGroupId?: string
   initialObjectId?: string
   returnTo?: string
 }) {
-  const objects = useLiveQuery(() => db.objects.filter((item) => !item.deletedAt).toArray(), []) ?? []
+  const loadedObjects = useLiveQuery(() => db.objects.filter((item) => !item.deletedAt).toArray(), [])
+  const objects = loadedObjects ?? []
   const loadedGroups = useLiveQuery(() => db.plantGroups.filter((item) => !item.deletedAt).toArray(), [])
   const groups = loadedGroups ?? []
   const fertilizer = useFertilizerLines() ?? []
-  const [view, setView] = useState<'objects' | 'groups'>(initialGroupId ? 'groups' : initialView)
-  const [editing, setEditing] = useState<{ kind: 'object' | 'group'; id?: string } | null>(
+  const [view, setView] = useState<'objects' | 'groups' | 'equipment'>(initialGroupId ? 'groups' : initialView)
+  const [editing, setEditing] = useState<{ kind: 'object' | 'group' | 'equipment'; id?: string } | null>(
     initialObjectId ? { kind: 'object', id: initialObjectId } : initialGroupId ? { kind: 'group', id: initialGroupId } : null,
   )
   const [query, setQuery] = useState('')
@@ -251,11 +341,13 @@ export function ObjectsScreen({
     window.scrollTo({ top: 0 })
   }, [editing, view])
 
-  const active = objects.filter((item) => item.active).sort(byName)
+  const active = objects.filter((item) => item.active && !isEquipment(item)).sort(byName)
+  const equipment = objects.filter((item) => isEquipment(item)).sort(byName)
+  const equipmentActive = equipment.filter((item) => item.active)
   const groupsOf = (objectId: string) => groups.filter((group) => group.objectIds.includes(objectId)).sort(byName).map((group) => (group.active ? group.name : `${group.name} (архив)`))
-  const archived = objects.filter((item) => !item.active).sort(byName)
+  const archived = objects.filter((item) => !item.active && !isEquipment(item)).sort(byName)
   const close = () => {
-    if (returnTo && ((editing?.kind === 'group' && editing.id === initialGroupId) || (editing?.kind === 'object' && editing.id === initialObjectId))) {
+    if (returnTo && ((editing?.kind === 'group' && editing.id === initialGroupId) || ((editing?.kind === 'object' || editing?.kind === 'equipment') && editing.id === initialObjectId))) {
       navigate(returnTo)
       return
     }
@@ -270,6 +362,13 @@ export function ObjectsScreen({
         </Screen>
       )
     }
+    if (editing.id && editing.kind !== 'group' && !loadedObjects) {
+      return (
+        <Screen title="Объекты и растения" help="objects" onBack={close} tab={fromDictionaries ? '/more' : '/objects'}>
+          <p className="hint">Загрузка…</p>
+        </Screen>
+      )
+    }
     const group = editing.kind === 'group' ? groups.find((item) => item.id === editing.id) : undefined
     if (editing.kind === 'group' && editing.id && loadedGroups && !group) {
       return (
@@ -278,12 +377,24 @@ export function ObjectsScreen({
         </Screen>
       )
     }
+    const object = editing.kind === 'group' ? undefined : objects.find((item) => item.id === editing.id)
+    if (editing.id && editing.kind !== 'group' && loadedObjects && !object) {
+      return (
+        <Screen title="Объекты и растения" help="objects" onBack={close} tab={fromDictionaries ? '/more' : '/objects'}>
+          <p className="hint">Такого объекта нет.</p>
+        </Screen>
+      )
+    }
+    // Оборудование, открытое по ссылке, узнаётся по типу записи; с вкладки — своей формой.
+    const asEquipment = editing.kind === 'equipment' || (object && isEquipment(object))
     return (
       <Screen title="Объекты и растения" help="objects" onBack={close} tab={fromDictionaries ? '/more' : '/objects'}>
-        {editing.kind === 'object' ? (
-          <ObjectForm key={editing.id ?? 'new'} object={objects.find((item) => item.id === editing.id)} onClose={close} />
-        ) : (
+        {editing.kind === 'group' ? (
           <GroupForm key={editing.id ?? 'new'} group={group} objects={active} fromDictionaries={fromDictionaries} onClose={close} />
+        ) : asEquipment ? (
+          <EquipmentForm key={editing.id ?? 'new-equipment'} object={object} onClose={close} />
+        ) : (
+          <ObjectForm key={editing.id ?? 'new'} object={object} onClose={close} />
         )}
       </Screen>
     )
@@ -298,13 +409,17 @@ export function ObjectsScreen({
       add={
         view === 'objects'
           ? { label: 'Добавить объект', onClick: () => setEditing({ kind: 'object' }) }
-          : { label: 'Добавить группу', onClick: () => setEditing({ kind: 'group' }) }
+          : view === 'groups'
+            ? { label: 'Добавить группу', onClick: () => setEditing({ kind: 'group' }) }
+            : { label: 'Добавить оборудование', onClick: () => setEditing({ kind: 'equipment' }) }
       }
       actions={
         view === 'objects' ? (
           <SearchButton query={query} label="Поиск по объектам" placeholder="Например: газон" onFind={setQuery} />
-        ) : (
+        ) : view === 'groups' ? (
           <SearchButton query={query} label="Поиск по группам растений" placeholder="Например: хвойные" onFind={setQuery} />
+        ) : (
+          <SearchButton query={query} label="Поиск по оборудованию" placeholder="Например: косилка" onFind={setQuery} />
         )
       }
     >
@@ -314,6 +429,9 @@ export function ObjectsScreen({
         </button>
         <button type="button" role="tab" aria-selected={view === 'groups'} className={view === 'groups' ? 'active' : ''} onClick={() => setView('groups')}>
           Группы растений ({groups.length})
+        </button>
+        <button type="button" role="tab" aria-selected={view === 'equipment'} className={view === 'equipment' ? 'active' : ''} onClick={() => setView('equipment')}>
+          Оборудование ({equipment.length})
         </button>
       </div>
 
@@ -345,6 +463,37 @@ export function ObjectsScreen({
                   <li key={object.id}>
                     <button type="button" className="list-item" onClick={() => setEditing({ kind: 'object', id: object.id })}>
                       <strong>{object.name}</strong>
+                      <span className="muted">в архиве, история сохранена</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      ) : view === 'equipment' ? (
+        <>
+          <SearchQuery query={query} onClear={() => setQuery('')} />
+          <p className="hint">Газонокосилка, бойлер, насос. Нажмите, чтобы изменить, убрать в архив или привязать плановые работы и материалы.</p>
+          {equipmentActive.length === 0 && <EmptyState>Добавьте газонокосилку, бойлер или другое оборудование — к нему привяжутся плановые работы.</EmptyState>}
+          <ul className="list">
+            {equipmentActive.filter((item) => includesAllWords(query, item.name)).map((item) => (
+              <li key={item.id}>
+                <button type="button" className="list-item" onClick={() => setEditing({ kind: 'equipment', id: item.id })}>
+                  <strong>{item.name}</strong>
+                  {item.description && <span className="small">{item.description}</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+          {equipment.filter((item) => !item.active).length > 0 && (
+            <>
+              <h2 className="section-title">Архив</h2>
+              <ul className="list">
+                {equipment.filter((item) => !item.active).map((item) => (
+                  <li key={item.id}>
+                    <button type="button" className="list-item" onClick={() => setEditing({ kind: 'equipment', id: item.id })}>
+                      <strong>{item.name}</strong>
                       <span className="muted">в архиве, история сохранена</span>
                     </button>
                   </li>

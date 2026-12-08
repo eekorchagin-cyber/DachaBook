@@ -3,12 +3,12 @@ import { useEffect, useState } from 'react'
 import { localPath, navigate, useRoute } from '../app/router'
 import { repo, type AppSettings } from '../app/store'
 import { workTimes } from '../domain/applications'
-import { parseNonNegative, parseQuantity } from '../domain/consumables'
+import { parseNonNegative, parseQuantity, quantityText } from '../domain/consumables'
 import { todayAtSite } from '../domain/dates'
 import { isObservationHint, OBSERVATION_HINTS } from '../domain/observations'
 import { HOUSE_CARE_LABEL, isPlantCareKind, isPlantCareWork, plantCareLabel, plantCareOverride, PLANT_CARE_LABEL } from '../domain/plantCare'
 import { buyPackages, packagesFromStore, packagesToStore, rateAreas } from '../domain/purchases'
-import { isOwnRate, materialBuy, workMaterialPlan, workRateAreas, type LinkedGroup, type RatedArea } from '../domain/workMaterials'
+import { isOwnRate, materialBuy, packsPlusText, workMaterialPlan, workRateAreas, type LinkedGroup, type RatedArea, type WorkRate } from '../domain/workMaterials'
 import { GrowingTextarea } from '../ui/GrowingTextarea'
 import type { ShoppingDraft } from '../domain/shopping'
 import { addToShoppingList } from '../plan/shoppingActions'
@@ -327,7 +327,7 @@ function WorkMaterials({
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   const available = consumables.filter((item) => item.active && !consumableIds.includes(item.id)).sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   const drafts: ShoppingDraft[] = selected.flatMap((item) => {
-    const { buy } = materialBuy(item, stocks[item.id] ?? '', times, areas, areaKind, groups, workKind, rates[item.id] ?? '')
+    const { buy } = materialBuy(item, stocks[item.id] ?? '', times, areas, areaKind, groups, workKind, rates[item.id] ?? '', rateUnits[item.id] || item.unit)
     if (!(buy && buy > 0)) return []
     return [{ consumableId: item.id, name: item.name, quantity: buy, unit: 'уп.', workId }]
   })
@@ -453,7 +453,7 @@ function MaterialNeed({
   onRateUnit: (value: string) => void
 }) {
   const stockInvalid = !!stock.trim() && parseNonNegative(stock) === undefined
-  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate)
+  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit)
   const sources = plan.sources
   const instruction = instructionHint(item, timing, today)
   // Одно число внесений на весь расчёт; разное по группам — undefined.
@@ -463,6 +463,14 @@ function MaterialNeed({
   const suggested = plan.perUse !== undefined && !rate.trim() ? num(plan.perUse) : rate
   const displayUnit = rate.trim() ? rateUnit : plan.measureUnit || rateUnit
   const perUseLabel = suggested.trim() ? `${suggested} ${displayUnit}` : ''
+  // «На 1 раз» в упаковках: расчёт или своё число, пересчитанное по фасовке материала.
+  const perUseShown = parseQuantity(rate) ?? plan.perUse ?? item.perUseQuantity
+  const perUsePacks = perUseShown === undefined ? undefined : packsPlusText(perUseShown, rate.trim() ? rateUnit : plan.measureUnit || item.perUseUnit || item.unit, item)
+  // Норма для оборудования из карточки материала — подсказка для работ без групп.
+  const fromMaterial =
+    !rate.trim() && groups.length === 0 && item.perUseQuantity
+      ? ` Из карточки материала: ${quantityText(item.perUseQuantity, item.perUseUnit || item.unit)}.`
+      : ''
   // Инструкцию с датами работа берёт целиком; число без дат — только дополняет недостающими сроками.
   const currentTimes = timingTimes(timing, today)
   const instructionNote = !instruction
@@ -501,7 +509,7 @@ function MaterialNeed({
             <input
               aria-label={`На 1 раз ${item.name}`}
               inputMode="decimal"
-              placeholder={plan.perUse !== undefined ? num(plan.perUse) : 'Например: 400'}
+              placeholder={plan.perUse !== undefined ? num(plan.perUse) : item.perUseQuantity !== undefined ? num(item.perUseQuantity) : 'Например: 400'}
               value={rate}
               onChange={(event) => onRate(event.target.value)}
             />
@@ -516,12 +524,12 @@ function MaterialNeed({
         </label>
         <p className="hint span">
           {rate.trim()
-            ? 'Свой расход этой работы — сразу для всех выбранных групп. Очистите поле, чтобы снова считать по группам.'
+            ? `Свой расход этой работы — сразу на все её применения${perUsePacks ? ` (${perUsePacks})` : ''}. ${groups.length > 0 ? 'Очистите поле, чтобы снова считать по группам.' : 'Его можно поправить в этом поле.'}`
             : plan.perUse !== undefined
-              ? `Подсказка из нормы×площадь: ${num(plan.perUse)} ${plan.measureUnit}. ${groups.length > 0 ? 'Норму для группы меняют в карточке материала, ' : ''}своё число — в поле.`
+              ? `Подсказка из нормы×площадь: ${num(plan.perUse)} ${plan.measureUnit}${perUsePacks ? ` (${perUsePacks})` : ''}. ${groups.length > 0 ? 'Норму для группы меняют в карточке материала, ' : ''}своё число — в поле.`
               : plantCare
-                ? 'Группы растений не выбраны или без площади: выберите группу с площадью либо укажите расход на 1 раз вручную. Пустое поле — без расчёта.'
-                : 'Укажите расход на 1 раз по инструкции на объекте (масло, средство для техники). Пустое поле — без расчёта.'}
+                ? `Группы растений не выбраны или без площади: выберите группу с площадью либо укажите расход на 1 раз вручную. Пустое поле — без расчёта.${fromMaterial}`
+                : `Укажите расход на 1 раз по инструкции на объекте (масло, средство для техники). Пустое поле — без расчёта.${fromMaterial}`}
         </p>
         <label className="field span">
           Требуется на сезон
@@ -585,6 +593,7 @@ function WorkForm({
   suggestion,
   settings,
   objects,
+  equipment,
   plantGroups,
   presetGroupId,
   presetObjectId,
@@ -594,6 +603,8 @@ function WorkForm({
   suggestion?: PlanSuggestion
   settings: AppSettings
   objects: { id: string; name: string; areaM2?: number }[]
+  /** Оборудование участка: выбирается отдельным блоком, хранится в тех же объектах работы. */
+  equipment: { id: string; name: string }[]
   plantGroups: PlantGroup[]
   presetGroupId?: string
   presetObjectId?: string
@@ -680,7 +691,7 @@ function WorkForm({
   const shownRates = Object.fromEntries(consumableIds.map((id) => [id, rateTextOf(id)]))
 
   /** next — сроки, которые нужно записать, если они отличаются от полей формы: например, только что взятые из инструкции. */
-  const buildInput = (ids: string[], active: boolean, next: WorkTiming = timing): DocInput<PlanWork> | undefined => {
+  const buildInput = (ids: string[], active: boolean, next: WorkTiming = timing, extraRates?: Record<string, WorkRate>): DocInput<PlanWork> | undefined => {
     const problem = next.recurrence === 'season' ? scheduleProblem(next.schedule ?? schedule, next.rhythm) : ''
     if (problem) {
       setError(problem)
@@ -692,10 +703,13 @@ function WorkForm({
     }
     setError('')
     // Своим расходом считается только число, введённое вручную: расчёт по группам работа делает заново при каждом открытии.
+    // extraRates — подставленная норма для оборудования из карточки материала, пока поле не заполнено руками.
     const consumableRates = Object.fromEntries(
       ids.flatMap((id) => {
         const manual = parseQuantity(rateTextOf(id))
-        return manual ? [[id, { quantity: manual, unit: rateUnits[id] || undefined }]] : []
+        if (manual) return [[id, { quantity: manual, unit: rateUnits[id] || undefined }]]
+        const suggested = extraRates?.[id]
+        return suggested ? [[id, { quantity: suggested.quantity, unit: suggested.unit || undefined }]] : []
       }),
     )
     const { recurrence: repeats, conditionType: conditionKind, conditionLabel: text } = next
@@ -735,8 +749,8 @@ function WorkForm({
   }
 
   /** Записывает работу и список её материалов. Запас материалов не трогает. */
-  const writeWork = async (ids: string[], active = work?.active ?? true, next?: WorkTiming): Promise<PlanWork | undefined> => {
-    const input = buildInput(ids, active, next)
+  const writeWork = async (ids: string[], active = work?.active ?? true, next?: WorkTiming, extraRates?: Record<string, WorkRate>): Promise<PlanWork | undefined> => {
+    const input = buildInput(ids, active, next, extraRates)
     if (!input) return undefined
     const creating = !workId || !revision
     const saved = creating ? await repo.create('planWorks', input) : await repo.update('planWorks', workId, input, revision)
@@ -762,11 +776,18 @@ function WorkForm({
   const addMaterial = async (id: string) => {
     if (consumableIds.includes(id)) return
     try {
-      // У работы без сроков график берётся из инструкции материала и сохраняется вместе с ним.
       const item = consumables.find((entry) => entry.id === id)
+      // У работы без сроков график берётся из инструкции материала и сохраняется вместе с ним.
       const next = item && emptyTiming(timing) ? instructionTiming(item, today) : undefined
-      const saved = await writeWork([...consumableIds, id], undefined, next)
+      // В работу без групп растений расход на 1 раз для оборудования берётся из карточки материала — его можно поправить.
+      const technical =
+        item?.perUseQuantity && plantGroupIds.length === 0 && !rateTextOf(id).trim() ? { [id]: { quantity: item.perUseQuantity, unit: item.perUseUnit } } : undefined
+      const saved = await writeWork([...consumableIds, id], undefined, next, technical)
       if (next && saved) applyTiming(next)
+      if (technical && saved) {
+        setRateText((current) => ({ ...current, [id]: String(item!.perUseQuantity!) }))
+        if (item?.perUseUnit) setRateUnits((current) => ({ ...current, [id]: item!.perUseUnit! }))
+      }
     } catch (caught) {
       setError(errorText(caught))
     }
@@ -943,6 +964,22 @@ function WorkForm({
         )}
       </div>
 
+      {equipment.length > 0 && (
+        <>
+          <h3 className="block-title">Оборудование</h3>
+          <fieldset className="chips">
+            <legend className="visually-hidden">Оборудование</legend>
+            {equipment.map((item) => (
+              <label key={item.id} className={objectIds.includes(item.id) ? 'chip active' : 'chip'}>
+                <input type="checkbox" checked={objectIds.includes(item.id)} onChange={() => toggle(item.id)} />
+                {item.name}
+              </label>
+            ))}
+          </fieldset>
+          <p className="hint">Работа по оборудованию (косилка, бойлер) не связана с растениями: расход материала на 1 раз подставляется из его карточки или задаётся вручную.</p>
+        </>
+      )}
+
       {objects.length > 0 && (
         <>
           <h3 className="block-title">Объекты</h3>
@@ -1104,7 +1141,8 @@ export function WorksScreen({ settings }: { settings: AppSettings }) {
         </Screen>
       )
     }
-    const formObjects = objects.filter((object) => !object.deletedAt && (object.active || work?.objectIds.includes(object.id)))
+    const formEquipment = objects.filter((object) => !object.deletedAt && object.type === 'equipment' && (object.active || work?.objectIds.includes(object.id)))
+    const formObjects = objects.filter((object) => !object.deletedAt && object.type !== 'equipment' && (object.active || work?.objectIds.includes(object.id)))
     return (
       <Screen title="План работ" help="works" onBack={close} tab="/more">
         <WorkForm
@@ -1113,6 +1151,7 @@ export function WorksScreen({ settings }: { settings: AppSettings }) {
           suggestion={editing.suggestion}
           settings={settings}
           objects={formObjects}
+          equipment={formEquipment}
           plantGroups={plantGroups.filter((group) => !group.deletedAt && (group.active || work?.plantGroupIds.includes(group.id))).sort((a, b) => a.name.localeCompare(b.name, 'ru'))}
           presetGroupId={editing.groupId}
           presetObjectId={editing.objectId}

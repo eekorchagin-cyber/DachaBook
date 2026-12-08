@@ -7,6 +7,7 @@ import { findConsumable, normalizeUrl, parseQuantity, quantityText, UNITS, urlHo
 import { groupByPlace, suggestStorage } from '../domain/placeSuggestion'
 import { todayAtSite } from '../domain/dates'
 import { convertQuantity, purchasePlan, substanceUnit, suggestedRateUnit } from '../domain/purchases'
+import { materialSeasonNeed } from '../domain/workMaterials'
 import type { CareObject, Consumable, DocInput, PlanPeriod, PlantGroup, SeasonSchedule } from '../domain/types'
 import { db } from '../storage/db'
 import { EmptyState, Screen } from '../ui/Screen'
@@ -41,6 +42,9 @@ function ConsumableForm({
   const [unit, setUnit] = useState(consumable?.unit ?? 'кг')
   const [rate, setRate] = useState(consumable?.ratePerM2?.toString() ?? '')
   const [rateUnit, setRateUnit] = useState(consumable?.rateUnit ?? suggestedRateUnit(consumable?.unit ?? 'кг'))
+  /** Расход на 1 раз для оборудования без площади: уксус для бойлера, масло для косилки. */
+  const [perUse, setPerUse] = useState(consumable?.perUseQuantity?.toString() ?? '')
+  const [perUseUnit, setPerUseUnit] = useState(consumable?.perUseUnit ?? suggestedRateUnit(consumable?.unit ?? 'кг'))
   const [pack, setPack] = useState(consumable?.packQuantity?.toString() ?? '')
   const [applications, setApplications] = useState(consumable?.applications?.toString() ?? '')
   const [instrKind, setInstrKind] = useState<'none' | 'yearly' | 'season'>(consumable?.instructionRecurrence ?? 'none')
@@ -60,6 +64,7 @@ function ConsumableForm({
   const duplicate = findConsumable(consumables, name)
   const nameTaken = !!duplicate && duplicate.id !== consumable?.id
   const rateInvalid = !!rate.trim() && parseQuantity(rate) === undefined
+  const perUseInvalid = !!perUse.trim() && parseQuantity(perUse) === undefined
   const packInvalid = !!pack.trim() && parseQuantity(pack) === undefined
   const today = todayAtSite().date
   const scheduleApps =
@@ -77,6 +82,8 @@ function ConsumableForm({
   const substance = substanceUnit(rateUnit, materialUnit)
   const separate = convertQuantity(1, materialUnit, substance) === null
   const plantGroups = useLiveQuery(() => db.plantGroups.filter((group) => !group.deletedAt).toArray(), []) ?? []
+  const allWorks = useLiveQuery(() => db.planWorks.toArray(), []) ?? []
+  const allObjects = useLiveQuery(() => db.objects.toArray(), []) ?? []
   const linkedGroupAreas = (consumable?.plantUses ?? [])
     .map((use) => plantGroups.find((group) => group.id === use.plantGroupId))
     .filter((group): group is PlantGroup => !!group)
@@ -123,6 +130,8 @@ function ConsumableForm({
       unit: materialUnit,
       ratePerM2: parseQuantity(rate),
       rateUnit: parseQuantity(rate) ? rateUnit.trim() || 'г' : undefined,
+      perUseQuantity: parseQuantity(perUse),
+      perUseUnit: parseQuantity(perUse) ? perUseUnit.trim() || 'мл' : undefined,
       applications: effectiveApps,
       instructionRecurrence: instrKind === 'none' ? undefined : instrKind,
       instructionPeriods: instrKind === 'yearly' ? periods : undefined,
@@ -243,6 +252,25 @@ function ConsumableForm({
             <span className="suffix">/ м²</span>
           </span>
         </div>
+        <div className="field span">
+          <span className="field-label">Расход на 1 раз (для оборудования)</span>
+          <span className="measure-line">
+            <input
+              aria-label="Расход на 1 раз для оборудования"
+              inputMode="decimal"
+              placeholder="Например: 250 (уксус для бойлера)"
+              value={perUse}
+              onChange={(event) => setPerUse(event.target.value)}
+            />
+            <select aria-label="Единица расхода на 1 раз" value={perUseUnit} onChange={(event) => setPerUseUnit(event.target.value)}>
+              {units.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
+          </span>
+        </div>
         <label className="field span">
           Как задать кратность по инструкции
           <select
@@ -277,6 +305,7 @@ function ConsumableForm({
           </span>
         </label>
         {rateInvalid && <p className="error span">Норма — положительное число, обычно в граммах.</p>}
+        {perUseInvalid && <p className="error span">Расход на 1 раз — положительное число.</p>}
         {packInvalid && <p className="error span">Содержимое одной единицы — положительное число.</p>}
         {appsInvalid && <p className="error span">Кратность — целое число раз за сезон, не меньше 1.</p>}
         {seasonProblem && <p className="error span">{seasonProblem}</p>}
@@ -286,7 +315,8 @@ function ConsumableForm({
           </p>
         ))}
         <p className="hint span">
-          Норма и кратность из инструкции подставляются в связки с группами; для каждой культуры их можно изменить. Для оборудования (масло, бойлер) расход на 1 раз задают в карточке работы.
+          Норма на м² и кратность — для растений: подставляются в связки с группами, для каждой культуры их можно изменить. Расход на 1 раз — для оборудования без
+          площади (уксус для бойлера, масло для косилки): подставляется в работу при добавлении материала, там его можно поправить.
         </p>
       </div>
       {instrKind === 'yearly' && (
@@ -340,12 +370,17 @@ function ConsumableForm({
           </fieldset>
         </section>
       )}
+      {consumable && (
+        <p className="hint">
+          На сезон по всем применениям (связки групп и работы): {materialSeasonNeed(consumable, { groups: plantGroups, works: allWorks, objects: allObjects, today })}
+        </p>
+      )}
       <label className="field">
         Примечание
         <GrowingTextarea aria-label="Примечание" rows={2} value={note} onChange={setNote} />
       </label>
       <div className="actions">
-        <ActionButton disabled={!name.trim() || nameTaken || rateInvalid || packInvalid || appsInvalid || !!seasonProblem || link === null} onRun={() => save()}>
+        <ActionButton disabled={!name.trim() || nameTaken || rateInvalid || perUseInvalid || packInvalid || appsInvalid || !!seasonProblem || link === null} onRun={() => save()}>
           Сохранить
         </ActionButton>
         {consumable && (

@@ -6,6 +6,7 @@ export const OBJECT_TYPES: Record<ObjectType, string> = {
   beds: 'Грядки',
   plants: 'Группа посадок',
   place: 'Место',
+  equipment: 'Оборудование',
 }
 
 export const EVENT_TYPES: Record<EventType, { label: string; icon: string }> = {

@@ -109,7 +109,7 @@ export default function App() {
       return (
         <ObjectsScreen
           key={`${route.query.get('view') ?? 'objects'}-${route.query.get('from') ?? ''}-${route.query.get('group') ?? ''}-${route.query.get('object') ?? ''}`}
-          initialView={route.query.get('view') === 'groups' || route.query.get('group') ? 'groups' : 'objects'}
+          initialView={route.query.get('view') === 'groups' || route.query.get('group') ? 'groups' : route.query.get('view') === 'equipment' ? 'equipment' : 'objects'}
           fromDictionaries={route.query.get('from') === 'dictionaries'}
           initialGroupId={route.query.get('group') ?? undefined}
           initialObjectId={route.query.get('object') ?? undefined}

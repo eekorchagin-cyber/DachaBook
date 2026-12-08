@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Consumable } from './types'
-import { isOwnRate, materialBuy, ownWorkRate, workMaterialPlan, workRateAreas, type LinkedGroup, type RatedArea } from './workMaterials'
+import { isOwnRate, materialBuy, materialSeasonNeed, ownWorkRate, packsPlusText, workMaterialPlan, workRateAreas, type LinkedGroup, type RatedArea, type SeasonWork } from './workMaterials'
 
 const lawn = { id: 'lawn', name: 'Трава газонная', areaM2: 100 }
 const test = { id: 'test', name: 'Тест трава', areaM2: 20 }
@@ -45,11 +45,18 @@ describe('расход материала в работе плана', () => {
     expect(result.sources).toEqual([{ name: 'Трава газонная', times: 3, byLink: false }])
   })
 
-  it('свой расход работы важнее норм групп', () => {
+  it('свой расход работы важнее норм групп и считается в своей единице', () => {
     const result = plan(fertilizer, areas, '8')
-    expect(result.perUse).toBeUndefined()
+    expect(result.perUse).toBe(8)
     expect(result.need).toBe(24)
     expect(result.source).toBe('season')
+    expect(result.measureUnit).toBe('кг')
+    // Свой расход в миллилитрах при учёте в литрах: сезон — в литрах, упаковки — переводом.
+    const vinegar = { ...fertilizer, unit: 'л', packQuantity: 1 } as unknown as Consumable
+    const technical = workMaterialPlan(vinegar, 1, [], 'objects', [], 'Хозяйственные работы', '250', 'мл')
+    expect(technical.need).toBe(0.25)
+    expect(technical.measureUnit).toBe('л')
+    expect(technical.unitsNeed).toBe(0.25)
   })
 
   it('без групп норма считается по площади объектов', () => {
@@ -113,5 +120,77 @@ describe('свой расход работы', () => {
     expect(ownWorkRate(work, fertilizer, areas)).toBeUndefined()
     expect(ownWorkRate({ consumableRates: { m1: { quantity: 7, unit: 'кг' } } }, fertilizer, areas)).toEqual({ quantity: 7, unit: 'кг' })
     expect(ownWorkRate({ consumableRates: {} }, fertilizer, areas)).toBeUndefined()
+  })
+})
+
+describe('упаковки по фасовке', () => {
+  it('целые упаковки и остаток: 52,5 кг при 10 кг в упаковке — 5 уп. + 2,5 кг', () => {
+    expect(packsPlusText(52.5, 'кг', { unit: 'кг', packQuantity: 10 })).toBe('5 уп. + 2,5 кг')
+    expect(packsPlusText(10.5, 'кг', { unit: 'кг', packQuantity: 10 })).toBe('1 уп. + 0,5 кг')
+    expect(packsPlusText(10, 'кг', { unit: 'кг', packQuantity: 10 })).toBe('1 уп.')
+    expect(packsPlusText(0.5, 'л', { unit: 'л', packQuantity: 1 })).toBe('0,5 уп.')
+  })
+
+  it('без фасовки и без перевода единиц упаковки не считаются', () => {
+    expect(packsPlusText(52.5, 'кг', { unit: 'кг' })).toBeUndefined()
+    expect(packsPlusText(500, 'г', { unit: 'л', packQuantity: 1 })).toBeUndefined()
+  })
+})
+
+describe('потребность на сезон по всем применениям', () => {
+  const lawn = { id: 'lawn', name: 'Трава газонная', areaM2: 210 }
+  const vinegar = {
+    id: 'v1',
+    name: 'Уксус',
+    unit: 'л',
+    ratePerM2: 10,
+    rateUnit: 'мл',
+    packQuantity: 1,
+    objectIds: [],
+    perUseQuantity: 250,
+    perUseUnit: 'мл',
+    active: true,
+  } as unknown as Consumable
+  const work = (over: Partial<SeasonWork>): SeasonWork => ({
+    id: 'w',
+    active: true,
+    workKind: 'Подкормка',
+    plantGroupIds: [],
+    objectIds: [],
+    consumableIds: ['v1'],
+    consumableRates: {},
+    recurrence: 'yearly',
+    periods: [{ month: 5 }],
+    ...over,
+  })
+
+  it('связки групп и работы без групп складываются: удобрение 210 м² × 50 г × 5 = 52,5 кг — 5 уп. + 2,5 кг', () => {
+    const grass = { ...fertilizer, plantUses: [{ plantGroupId: 'lawn', workKind: 'Подкормка', applications: 5 }] } as unknown as Consumable
+    const text = materialSeasonNeed(grass, { groups: [lawn], works: [], objects: [], today: '2026-05-01' })
+    expect(text).toBe('52,5 кг — 5 уп. + 2,5 кг')
+  })
+
+  it('две технические работы с уксусом дают 0,5 л — 0,5 уп.', () => {
+    const boiler = { id: 'boiler', name: 'Бойлер', type: 'equipment' }
+    const mower = { id: 'mower', name: 'Газонокосилка', type: 'equipment' }
+    const works = [
+      work({ id: 'w1', workKind: 'Хозяйственные работы', objectIds: ['boiler'], consumableRates: { v1: { quantity: 250, unit: 'мл' } } }),
+      work({ id: 'w2', workKind: 'Хозяйственные работы', objectIds: ['mower'], consumableRates: { v1: { quantity: 250, unit: 'мл' } } }),
+    ]
+    const text = materialSeasonNeed(vinegar, { groups: [], works, objects: [boiler, mower], today: '2026-05-01' })
+    expect(text).toBe('0,5 л — 0,5 уп.')
+  })
+
+  it('работы с группами не считаются отдельно — их доля уже в связках', () => {
+    const grass = { ...fertilizer, plantUses: [{ plantGroupId: 'lawn', workKind: 'Подкормка', applications: 3 }] } as unknown as Consumable
+    const withGroup = work({ plantGroupIds: ['lawn'] })
+    const once = materialSeasonNeed(grass, { groups: [lawn], works: [withGroup], objects: [], today: '2026-05-01' })
+    const twice = materialSeasonNeed(grass, { groups: [lawn], works: [withGroup, withGroup], objects: [], today: '2026-05-01' })
+    expect(once).toBe('31,5 кг — 3 уп. + 1,5 кг')
+    expect(once).toBe(twice)
+  })
+
+  it('без применений — прочерк', () => {
+    expect(materialSeasonNeed(vinegar, { groups: [], works: [], objects: [], today: '2026-05-01' })).toBe('—')
   })
 })

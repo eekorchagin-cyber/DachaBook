@@ -1,8 +1,12 @@
-import { plantUseRate } from './careLinks'
+import { quantityText } from './consumables'
+import { workTimes } from './applications'
+import { fertilizerLines, plantUseRate } from './careLinks'
 import { parseNonNegative, parseQuantity } from './consumables'
-import { buyPackages, convertQuantity, purchasePlan, rateAreas, type AreaKind } from './purchases'
+import { buyPackages, convertQuantity, purchasePlan, rateAreas, substanceUnit, type AreaKind } from './purchases'
 import type { Consumable, PlanWork } from './types'
 import type { CountSource } from './workTiming'
+
+const round3 = (value: number) => Math.round(value * 1000) / 1000
 
 export interface RatedArea {
   name: string
@@ -50,21 +54,33 @@ export function workMaterialPlan(
   groups: LinkedGroup[],
   workKind: string,
   rate: string,
+  rateUnit = '',
 ): WorkMaterialPlan {
   const manualQty = parseQuantity(rate)
   if (manualQty !== undefined) {
+    // Свой расход задан в своей единице (250 мл при учёте в литрах): сезон считается в ней, упаковки — переводом в единицу учёта.
+    const perTimes = Math.max(1, times || 1)
+    const spendUnit = rateUnit.trim() || item.unit
+    const need = round3(manualQty * perTimes)
+    const substance = substanceUnit(spendUnit, item.unit)
+    const inSubstance = convertQuantity(need, spendUnit, substance)
+    const measureUnit = inSubstance !== null ? substance : spendUnit
+    const shown = inSubstance !== null ? round3(inSubstance) : need
+    const inAccounting = convertQuantity(shown, measureUnit, item.unit)
+    const unitsNeed = inAccounting !== null && item.packQuantity ? round3(inAccounting / item.packQuantity) : undefined
     return {
-      ...purchasePlan({
-        unit: item.unit,
-        seasonQuantity: manualQty * Math.max(1, times || 1),
-        packQuantity: item.packQuantity,
-        packUnit: item.packUnit,
-        areas,
-        areaKind,
-        usedThisYear: 0,
-        pastUsage: [],
-      }),
-      sources: [{ times, byLink: false }],
+      source: 'season',
+      measureUnit,
+      need: shown,
+      perUse: manualQty,
+      formula: `${quantityText(manualQty, spendUnit)} × ${perTimes} = ${quantityText(shown, measureUnit)}`,
+      used: 0,
+      stock: undefined,
+      unitsNeed,
+      toBuy: undefined,
+      packs: undefined,
+      warnings: [],
+      sources: [{ times: perTimes, byLink: false }],
     }
   }
   if (areaKind === 'groups' && groups.length > 0) {
@@ -153,22 +169,23 @@ export function materialBuy(
   groups: LinkedGroup[],
   workKind: string,
   rate: string,
+  rateUnit = '',
 ): { packs?: number; buy?: number; planNeed?: number; measureUnit: string } {
-  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate)
+  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit)
   const packs = item.packQuantity ? plan.unitsNeed : undefined
   return { packs, buy: buyPackages(packs, parseNonNegative(stock)), planNeed: plan.need, measureUnit: plan.measureUnit || item.unit }
 }
 
-/** Площади, по которым работа считает расход: группы растений, а если их нет — объекты. */
+/** Площади, по которым работа считает расход: группы растений, а если их нет — объекты. Оборудование не участвует: у него нет площади. */
 export function workRateAreas(
   work: Pick<PlanWork, 'plantGroupIds' | 'objectIds'>,
   groups: { id: string; name: string; areaM2?: number }[],
-  objects: { id: string; name: string; areaM2?: number }[],
+  objects: { id: string; name: string; areaM2?: number; type?: string }[],
 ): { areas: RatedArea[]; areaKind: AreaKind; linked: LinkedGroup[] } {
   const linked = groups.filter((group) => work.plantGroupIds.includes(group.id))
   const rated = rateAreas(
     linked.map((group) => ({ name: group.name, areaM2: group.areaM2 })),
-    objects.filter((object) => work.objectIds.includes(object.id)).map((object) => ({ name: object.name, areaM2: object.areaM2 })),
+    objects.filter((object) => work.objectIds.includes(object.id) && object.type !== 'equipment').map((object) => ({ name: object.name, areaM2: object.areaM2 })),
   )
   return { ...rated, linked: linked.map((group) => ({ id: group.id, name: group.name, areaM2: group.areaM2 })) }
 }
@@ -210,4 +227,54 @@ export function ownWorkRate(
 ): WorkRate | undefined {
   const rate = work.consumableRates?.[item.id]
   return rate && isOwnRate(rate, item, areas) ? rate : undefined
+}
+
+/** «5 уп. + 2,5 кг»: целые упаковки по фасовке и остаток. Упаковки не считаются без фасовки или когда единицы не переводятся. */
+export function packsPlusText(totalInUnit: number, unit: string, item: Pick<Consumable, 'unit' | 'packQuantity' | 'packUnit'>): string | undefined {
+  if (!item.packQuantity || !(totalInUnit > 0)) return undefined
+  const inAccounting = convertQuantity(totalInUnit, unit, item.unit)
+  const inPacks = inAccounting !== null ? inAccounting / item.packQuantity : convertQuantity(1, unit, item.packUnit ?? '') === null ? undefined : totalInUnit / item.packQuantity
+  if (inPacks === undefined || !(inPacks > 0)) return undefined
+  const whole = Math.floor(inPacks + 1e-9)
+  const rest = round3((inAccounting !== null ? inAccounting : totalInUnit) - whole * item.packQuantity)
+  if (whole === 0) return `${round3(inPacks).toLocaleString('ru-RU', { maximumFractionDigits: 3 })} уп.`
+  return rest > 0 ? `${whole} уп. + ${quantityText(rest, inAccounting !== null ? item.unit : item.packUnit ?? unit)}` : `${whole} уп.`
+}
+
+/** Работа, по которой считается сезонная потребность материала. */
+export type SeasonWork = Pick<
+  PlanWork,
+  'id' | 'active' | 'deletedAt' | 'workKind' | 'plantGroupIds' | 'objectIds' | 'consumableIds' | 'consumableRates' | 'recurrence' | 'periods' | 'seasonSchedule'
+>
+
+/**
+ * Сколько материала нужно на сезон по всем применениям: связки групп растений (площадь × норма × кратность)
+ * плюс работы без групп — оборудование и объекты (свой расход на 1 раз × срок работы).
+ * Работы с группами представлены через связки своих групп, чтобы не считать дважды.
+ */
+export function materialSeasonNeed(
+  item: Consumable,
+  input: { groups: { id: string; name: string; areaM2?: number; objectIds?: string[]; deletedAt?: string }[]; works: SeasonWork[]; objects: { id: string; name: string; areaM2?: number; type?: string }[]; today: string },
+): string {
+  const lines = fertilizerLines({ consumables: [item], groups: input.groups, works: input.works, today: input.today })
+  const perUnit = new Map<string, number>()
+  for (const line of lines) {
+    if (line.need === undefined) continue
+    perUnit.set(line.measureUnit, (perUnit.get(line.measureUnit) ?? 0) + line.need)
+  }
+  const withoutGroups = input.works.filter(
+    (work) => !work.deletedAt && work.active && work.plantGroupIds.length === 0 && (work.consumableIds ?? []).includes(item.id),
+  )
+  for (const work of withoutGroups) {
+    const rated = workRateAreas(work, input.groups, input.objects)
+    const own = ownWorkRate(work, item, rated.areas)
+    const plan = workMaterialPlan(item, workTimes(work, input.today), rated.areas, rated.areaKind, rated.linked, work.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '')
+    if (plan.need !== undefined) perUnit.set(plan.measureUnit, (perUnit.get(plan.measureUnit) ?? 0) + plan.need)
+  }
+  const parts = [...perUnit.entries()].map(([unit, total]) => {
+    const rounded = round3(total)
+    const packs = packsPlusText(rounded, unit, item)
+    return `${quantityText(rounded, unit)}${packs ? ` — ${packs}` : ''}`
+  })
+  return parts.length > 0 ? parts.join(' + ') : '—'
 }

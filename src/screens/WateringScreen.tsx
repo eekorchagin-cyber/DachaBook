@@ -264,7 +264,7 @@ function ZoneForm({ zone, objects, onClose }: { zone?: WateringZone; objects: Ca
 export function WateringScreen({ settings }: { settings: AppSettings }) {
   const zones = useLiveQuery(() => db.wateringZones.filter((zone) => !zone.deletedAt).toArray(), [])
   const events = useLiveQuery(() => db.events.toArray(), []) ?? []
-  const objects = useLiveQuery(() => db.objects.filter((item) => !item.deletedAt && item.active).toArray(), []) ?? []
+  const objects = useLiveQuery(() => db.objects.filter((item) => !item.deletedAt && item.active && item.type !== 'equipment').toArray(), []) ?? []
   const { forecast } = useForecast()
   const today = todayAtSite().date
   const precipitation = useMemo(() => precipitationMap(forecast?.daily), [forecast])

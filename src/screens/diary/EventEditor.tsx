@@ -467,7 +467,10 @@ function EventForm({
       </Screen>
     )
   }
-  const activeObjects = objects.filter((item) => item.active || draft.objectIds.includes(item.id)).sort(byName)
+  // Оборудование не предлагается в записи вручную; оно попадает в запись только с плановой работой.
+  const activeObjects = objects
+    .filter((item) => (item.active || draft.objectIds.includes(item.id)) && (item.type !== 'equipment' || draft.objectIds.includes(item.id)))
+    .sort(byName)
   const activeGroups = groups.filter((item) => item.active || draft.plantGroupIds.includes(item.id)).sort(byName)
 
   return (
