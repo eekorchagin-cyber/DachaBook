@@ -142,6 +142,24 @@ export function workMaterialPlan(
       }
     }
   }
+  // Без групп и нормы по площади: расход «на 1 раз для оборудования» из карточки материала (масло, уксус).
+  if (item.perUseQuantity && (areaKind !== 'groups' || groups.length === 0) && !areas.some((area) => (area.areaM2 ?? 0) > 0)) {
+    return {
+      ...purchasePlan({
+        unit: item.unit,
+        seasonQuantity: item.perUseQuantity * Math.max(1, times || 1),
+        packQuantity: item.packQuantity,
+        packUnit: item.packUnit,
+        areas,
+        areaKind,
+        usedThisYear: 0,
+        pastUsage: [],
+      }),
+      perUse: item.perUseQuantity,
+      measureUnit: item.perUseUnit || item.unit,
+      sources: [{ times, byLink: false }],
+    }
+  }
   return {
     ...purchasePlan({
       unit: item.unit,

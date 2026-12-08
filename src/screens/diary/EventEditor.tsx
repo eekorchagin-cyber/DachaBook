@@ -7,6 +7,7 @@ import { htmlToText } from '../../lib/sanitize'
 import { repo, type AppSettings } from '../../app/store'
 import { todayAtSite } from '../../domain/dates'
 import { findConsumable, resolveUses, rowProblems, type ConsumableRow } from '../../domain/consumables'
+import { workMaterialPlan, ownWorkRate, workRateAreas } from '../../domain/workMaterials'
 import { suggestStorage } from '../../domain/placeSuggestion'
 import type { Consumable, ConsumableUse, DiaryEvent, DocInput, EventType, PlanWork, WateringZone } from '../../domain/types'
 import { attachPlanWork, setSeason } from '../../plan/actions'
@@ -60,11 +61,32 @@ function toDraft(
   plan?: PlanWork,
   zone?: WateringZone,
   incoming?: { photoIds?: string[]; comment?: string; date?: string },
+  /** Объекты и группы плана — чтобы расход материала работы считался по её площадям. */
+  planAreas?: { groups: { id: string; name: string; areaM2?: number }[]; objects: { id: string; name: string; areaM2?: number; type?: string }[] },
 ): Draft {
   const now = todayAtSite()
   // Выполнение плановой работы: запись заполняется по работе, дату и подробности пользователь подтверждает.
   const fromPlan = !event && plan
   const fromWater = !event && zone
+  const workGroups = planAreas?.groups.filter((group) => plan?.plantGroupIds.includes(group.id)) ?? []
+  const workObjects = planAreas?.objects.filter((object) => plan?.objectIds.includes(object.id)) ?? []
+  const rated = workRateAreas(
+    { plantGroupIds: workGroups.map((group) => group.id), objectIds: workObjects.map((object) => object.id) },
+    workGroups,
+    workObjects,
+  )
+  // Расход материала на 1 раз: свой расход работы, иначе расчёт по норме и площади. Количество можно поправить.
+  const planRows: ConsumableRow[] = fromPlan
+    ? (plan.consumableIds ?? []).flatMap((id) => {
+        const consumable = consumables.find((item) => item.id === id)
+        if (!consumable) return []
+        const own = ownWorkRate(plan, consumable, rated.areas)
+        const planNeed = workMaterialPlan(consumable, 1, rated.areas, rated.areaKind, rated.linked, plan.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '')
+        const quantity = own?.quantity ?? planNeed.perUse
+        if (quantity === undefined) return []
+        return [{ name: consumable.name, quantity: quantity.toLocaleString('ru-RU', { maximumFractionDigits: 3, useGrouping: false }), unit: own?.unit ?? planNeed.measureUnit ?? consumable.unit }]
+      })
+    : []
   return {
     type: event?.type ?? (fromPlan || fromWater ? 'work' : type),
     date: event?.date ?? incoming?.date ?? now.date,
@@ -79,10 +101,11 @@ function toDraft(
     moisture: event?.measurement?.moisture?.value.toString() ?? '',
     moistureScale: event?.measurement?.moisture?.scale ?? '',
     fileNotes: event?.fileNotes ?? {},
-    consumables: (event?.consumables ?? []).map((use) => {
-      const consumable = consumables.find((item) => item.id === use.consumableId)
-      return { name: consumable?.name ?? 'Удалённый материал', quantity: use.quantity.toLocaleString('ru-RU', { maximumFractionDigits: 3, useGrouping: false }), unit: consumable?.unit ?? '' }
-    }),
+    consumables:
+      event?.consumables?.map((use) => {
+        const consumable = consumables.find((item) => item.id === use.consumableId)
+        return { name: consumable?.name ?? 'Удалённый материал', quantity: use.quantity.toLocaleString('ru-RU', { maximumFractionDigits: 3, useGrouping: false }), unit: consumable?.unit ?? '' }
+      }) ?? planRows,
   }
 }
 
@@ -204,7 +227,7 @@ function EventForm({
 }) {
   const objects = useLiveQuery(() => db.objects.filter((item) => !item.deletedAt).toArray(), []) ?? []
   const groups = useLiveQuery(() => db.plantGroups.filter((item) => !item.deletedAt).toArray(), []) ?? []
-  const [draft, setDraft] = useState<Draft>(() => toDraft(event, initialType, consumables, plan, zone, incoming))
+  const [draft, setDraft] = useState<Draft>(() => toDraft(event, initialType, consumables, plan, zone, incoming, { groups, objects }))
   // Запись по плановой работе уже заполнена — её можно сохранить сразу, без правок.
   const [initial, setInitial] = useState(() => ((plan || zone) && !event ? '' : JSON.stringify(toDraft(event, initialType, consumables, undefined, undefined, incoming))))
   const [error, setError] = useState<string | null>(null)
@@ -467,11 +490,13 @@ function EventForm({
       </Screen>
     )
   }
-  // Оборудование не предлагается в записи вручную; оно попадает в запись только с плановой работой.
+  // Оборудование не выбирается в записи вручную: оно приходит с плановой работой или отмечается в её разделе.
   const activeObjects = objects
     .filter((item) => (item.active || draft.objectIds.includes(item.id)) && (item.type !== 'equipment' || draft.objectIds.includes(item.id)))
     .sort(byName)
   const activeGroups = groups.filter((item) => item.active || draft.plantGroupIds.includes(item.id)).sort(byName)
+  const equipment = objects.filter((item) => item.type === 'equipment' && (item.active || draft.objectIds.includes(item.id))).sort(byName)
+  const chosenEquipment = draft.objectIds.filter((id) => equipment.some((item) => item.id === id))
 
   return (
     <Screen
@@ -521,6 +546,22 @@ function EventForm({
             </label>
           ))}
         </fieldset>
+        {equipment.length > 0 && (
+          <fieldset className="chips">
+            <legend>Оборудование</legend>
+            {equipment.map((item) => (
+              <label key={item.id} className={draft.objectIds.includes(item.id) ? 'chip active' : 'chip'}>
+                <input type="checkbox" checked={draft.objectIds.includes(item.id)} onChange={() => toggle('objectIds', item.id)} />
+                {item.name}
+              </label>
+            ))}
+            <p className="hint equipment-hint">
+              {chosenEquipment.length > 0
+                ? 'Расход материалов считается для оборудования целиком — по «на 1 раз» из карточки материала или работы.'
+                : 'Газонокосилка, бойлер, насос — работы по оборудованию привязываются здесь.'}
+            </p>
+          </fieldset>
+        )}
         {activeGroups.length > 0 && (
           <fieldset className="chips">
             <legend>Группы растений</legend>

@@ -45,6 +45,17 @@ describe('расход материала в работе плана', () => {
     expect(result.sources).toEqual([{ name: 'Трава газонная', times: 3, byLink: false }])
   })
 
+  it('без групп и площади — расход на 1 раз для оборудования из карточки материала', () => {
+    const oil = { id: 'oil', name: 'Масло', unit: 'л', perUseQuantity: 400, perUseUnit: 'мл', packQuantity: 1, objectIds: [], active: true } as unknown as Consumable
+    const result = plan(oil, [], '', 'objects', 1)
+    expect(result.perUse).toBe(400)
+    expect(result.measureUnit).toBe('мл')
+    expect(result.need).toBe(400)
+    // Норма на площадь важнее, когда есть и она, и площадь.
+    const withArea = plan(oil, [{ name: 'Бойлер', areaM2: 2 }], '', 'objects', 1)
+    expect(withArea.perUse).toBeUndefined()
+  })
+
   it('свой расход работы важнее норм групп и считается в своей единице', () => {
     const result = plan(fertilizer, areas, '8')
     expect(result.perUse).toBe(8)

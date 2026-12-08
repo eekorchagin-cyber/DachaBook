@@ -868,6 +868,17 @@ textarea::placeholder {
   color: var(--muted);
 }
 
+/* Заголовки разделов записи: «Объект или место», «Группы растений», «Оборудование», «Расходные материалы». */
+.chips > legend,
+.fieldset-legend {
+  font-weight: 700;
+  color: var(--text);
+  font-size: 0.95rem;
+  border-bottom: 2px solid var(--accent);
+  padding-bottom: 3px;
+  width: 100%;
+}
+
 .choice label {
   display: flex;
   gap: 6px;
@@ -1692,7 +1703,11 @@ details.card[open] > summary::before {
 }
 
 .consumables legend {
-  font-weight: 600;
+  font-weight: 700;
+  color: var(--text);
+  font-size: 0.95rem;
+  border-bottom: 2px solid var(--accent);
+  padding-bottom: 3px;
   margin-bottom: 6px;
 }
 
