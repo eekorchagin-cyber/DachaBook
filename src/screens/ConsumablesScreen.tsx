@@ -21,6 +21,8 @@ import { includesAllWords } from '../domain/diaryFilter'
 import { CareLinks } from './CareLinks'
 import { GrowingTextarea } from '../ui/GrowingTextarea'
 
+const PACK_CONTENT_UNITS = ['мл', 'л', 'г', 'кг']
+
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name, 'ru')
 
 const num = (value: number | undefined) => (value === undefined ? '' : value.toLocaleString('ru-RU', { maximumFractionDigits: 3 }))
@@ -52,6 +54,8 @@ function ConsumableForm({
     ),
   )
   const [pack, setPack] = useState(consumable?.packQuantity?.toString() ?? '')
+  /** В чём записана ёмкость одной бутылки или упаковки: 250 мл, 0,25 л или 0,25 кг. */
+  const [packContentUnit, setPackContentUnit] = useState(consumable?.packUnit ?? '')
   const [applications, setApplications] = useState(consumable?.applications?.toString() ?? '')
   const [instrKind, setInstrKind] = useState<'none' | 'yearly' | 'season'>(consumable?.instructionRecurrence ?? 'none')
   const [periods, setPeriods] = useState<PlanPeriod[]>(consumable?.instructionPeriods ?? [])
@@ -87,6 +91,8 @@ function ConsumableForm({
   const materialUnit = unit.trim() || 'шт.'
   const substance = substanceUnit(rateUnit, materialUnit)
   const separate = convertQuantity(1, materialUnit, substance) === null
+  const packUnit = packContentUnit.trim() || substance
+  const packUnits = [...new Set([...PACK_CONTENT_UNITS, packUnit])]
   const plantGroups = useLiveQuery(() => db.plantGroups.filter((group) => !group.deletedAt).toArray(), []) ?? []
   const allWorks = useLiveQuery(() => db.planWorks.toArray(), []) ?? []
   const allObjects = useLiveQuery(() => db.objects.toArray(), []) ?? []
@@ -101,7 +107,7 @@ function ConsumableForm({
     rateUnit,
     applications: effectiveApps ?? 1,
     packQuantity: parseQuantity(pack),
-    packUnit: separate ? substance : undefined,
+    packUnit: separate ? packUnit : undefined,
     areas: uniqueGroupAreas,
     areaKind: 'groups',
     usedThisYear: 0,
@@ -137,6 +143,8 @@ function ConsumableForm({
           perUseQuantity: parseQuantity(perUse),
           perUseUnit: parseQuantity(perUse) ? perUseUnit.trim() || 'мл' : undefined,
           perUseByObject: builtObjectRates(),
+          packQuantity: parseQuantity(pack),
+          packUnit: separate && parseQuantity(pack) ? packUnit : undefined,
         },
         { groups: plantGroups, works: allWorks, objects: allObjects, today },
       )
@@ -201,7 +209,7 @@ function ConsumableForm({
       instructionPeriods: instrKind === 'yearly' ? periods : undefined,
       instructionSchedule: previewSchedule,
       packQuantity: parseQuantity(pack),
-      packUnit: separate && parseQuantity(pack) ? substance : undefined,
+      packUnit: separate && parseQuantity(pack) ? packUnit : undefined,
       objectIds,
       kind: kind || undefined,
       place: place.trim() || undefined,
@@ -298,11 +306,27 @@ function ConsumableForm({
           Единица учёта
           <SuggestInput value={unit} options={units} onChange={changeUnit} ariaLabel="Единица учёта" />
         </label>
-        <label className="field">
-          {separate ? `В одной ${materialUnit}, ${substance}` : `В одной упаковке, ${materialUnit}`}
-          <input aria-label="В одной единице учёта" inputMode="decimal" placeholder={separate ? 'Например: 10' : 'необязательно'} value={pack} onChange={(event) => setPack(event.target.value)} />
-        </label>
+        <div className="field">
+          <span className="field-label">{separate ? `В одной ${materialUnit}` : `В одной упаковке, ${materialUnit}`}</span>
+          {separate ? (
+            <span className="measure-line">
+              <input aria-label="В одной единице учёта" inputMode="decimal" placeholder="250" value={pack} onChange={(event) => setPack(event.target.value)} />
+              <select aria-label="Единица содержимого" value={packUnit} onChange={(event) => setPackContentUnit(event.target.value)}>
+                {packUnits.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </span>
+          ) : (
+            <input aria-label="В одной единице учёта" inputMode="decimal" placeholder="необязательно" value={pack} onChange={(event) => setPack(event.target.value)} />
+          )}
+        </div>
         {packInvalid && <p className="error span">Содержимое одной единицы — положительное число.</p>}
+        {separate && (
+          <p className="hint span">Потребность делится на ёмкость одной единицы. Для бутылки уксуса: 250 мл или 0,25 кг. В упаковке из одной бутылки получится число бутылок.</p>
+        )}
       </div>
       <h3 className="block-title">Фотографии</h3>
       <PhotoFields ids={photoIds} notes={fileNotes} onChange={(ids, notes) => { setPhotoIds(ids); setFileNotes(notes) }} />
@@ -391,7 +415,7 @@ function ConsumableForm({
             instructionPeriods: instrKind === 'yearly' ? periods : undefined,
             instructionSchedule: instrKind === 'season' ? schedule : undefined,
             packQuantity: parseQuantity(pack),
-            packUnit: separate && parseQuantity(pack) ? substance : undefined,
+            packUnit: separate && parseQuantity(pack) ? packUnit : undefined,
           }}
         />
       ) : (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buyPackages, convertQuantity, packagesFromStore, packagesToStore, parseApplications, pastYearUsage, purchaseLine, purchasePlan, quantityInPacks, rateAreas, substanceUnit, suggestedRateUnit } from './purchases'
+import { buyPackages, convertPackQuantity, convertQuantity, packagesFromStore, packagesToStore, parseApplications, pastYearUsage, purchaseLine, purchasePlan, quantityInPacks, rateAreas, substanceUnit, suggestedRateUnit } from './purchases'
 
 describe('расчёт закупок', () => {
   it('одно внесение: 200 м² × 20 г/м² × 1 = 4 кг; из потребности вычитаются расход и запас', () => {
@@ -86,6 +86,12 @@ describe('расчёт закупок', () => {
     expect(quantityInPacks(250, 'мл', { unit: 'уп.', packQuantity: 1, packUnit: 'л' })).toBe(0.25)
     expect(quantityInPacks(0.25, 'л', { unit: 'л', packQuantity: 1 })).toBe(0.25)
     expect(quantityInPacks(2, 'уп.', { unit: 'уп.', packQuantity: 1, packUnit: 'л' })).toBe(2)
+    expect(convertPackQuantity(250, 'мл', 'кг')).toBe(0.25)
+    expect(convertPackQuantity(0.25, 'кг', 'мл')).toBe(250)
+    expect(quantityInPacks(250, 'мл', { unit: 'бут.', packQuantity: 250, packUnit: 'мл' })).toBe(1)
+    expect(quantityInPacks(250, 'мл', { unit: 'бут.', packQuantity: 0.25, packUnit: 'кг' })).toBe(1)
+    expect(quantityInPacks(250, 'мл', { unit: 'бут.', packQuantity: 0.25, packUnit: 'л' })).toBe(1)
+    expect(quantityInPacks(500, 'мл', { unit: 'уп.', packQuantity: 250, packUnit: 'мл' })).toBe(2)
     expect(convertQuantity(2, 'шт.', 'кг')).toBeNull()
     expect(suggestedRateUnit('кг')).toBe('г')
     expect(suggestedRateUnit('л')).toBe('мл')

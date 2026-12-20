@@ -47,9 +47,25 @@ function round3(value: number): number {
 }
 
 /**
+ * Перевод для фасовки: г ↔ кг, мл ↔ л и между массой и объёмом как 1 мл = 1 г.
+ * Уксус: 250 мл и 0,25 кг — одна и та же бутылка.
+ */
+export function convertPackQuantity(quantity: number, from: string, to: string): number | null {
+  const direct = convertQuantity(quantity, from, to)
+  if (direct !== null) return direct
+  const sourceKey = unitKey(from)
+  const targetKey = unitKey(to)
+  const grams = MASS[sourceKey] ? quantity * MASS[sourceKey] : VOLUME[sourceKey] ? quantity * VOLUME[sourceKey] : undefined
+  if (grams === undefined) return null
+  if (MASS[targetKey]) return grams / MASS[targetKey]
+  if (VOLUME[targetKey]) return grams / VOLUME[targetKey]
+  return null
+}
+
+/**
  * Сколько упаковок в указанном количестве.
- * Учёт в кг или л — деление на фасовку. Учёт в упаковках — перевод в содержимое одной упаковки (мл → л), затем деление.
- * Количество уже в упаковках не делят на литры фасовки.
+ * Учёт в кг или л — деление на фасовку. Учёт в бутылках — потребность в миллилитрах делится на ёмкость бутылки
+ * (250 мл, 0,25 л или 0,25 кг). Количество, уже заданное в бутылках, на ёмкость не делят.
  */
 export function quantityInPacks(quantity: number, unit: string, item: { unit: string; packQuantity?: number; packUnit?: string }): number | undefined {
   if (!item.packQuantity || !(item.packQuantity > 0)) return undefined
@@ -57,7 +73,7 @@ export function quantityInPacks(quantity: number, unit: string, item: { unit: st
   if (inAccounting !== null) return item.packUnit ? round3(inAccounting) : round3(inAccounting / item.packQuantity)
   const packUnit = item.packUnit?.trim()
   if (!packUnit) return undefined
-  const inPack = convertQuantity(quantity, unit, packUnit)
+  const inPack = convertPackQuantity(quantity, unit, packUnit)
   return inPack === null ? undefined : round3(inPack / item.packQuantity)
 }
 

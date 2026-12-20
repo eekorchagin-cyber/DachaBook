@@ -167,14 +167,19 @@ describe('упаковки по фасовке', () => {
     expect(packsPlusText(10.5, 'кг', { unit: 'кг', packQuantity: 10 })).toBe('1 уп. + 0,5 кг')
     expect(packsPlusText(10, 'кг', { unit: 'кг', packQuantity: 10 })).toBe('1 уп.')
     expect(packsPlusText(0.5, 'л', { unit: 'л', packQuantity: 1 })).toBe('0,5 уп.')
-    // Уксус в бутылках: 250 мл при 1 л в бутылке — четверть бутылки, а не 250 бутылок.
+    // Литровая бутылка: 250 мл — четверть бутылки, а не 250 бутылок.
     expect(packsPlusText(250, 'мл', { unit: 'уп.', packQuantity: 1, packUnit: 'л' })).toBe('0,25 уп.')
     expect(packsPlusText(250, 'мл', { unit: 'бут.', packQuantity: 1, packUnit: 'л' })).toBe('0,25 уп.')
+    // Бутылка уксуса 250 мл или 0,25 кг, в упаковке одна бутылка: 250 мл — это 1 бутылка.
+    expect(packsPlusText(250, 'мл', { unit: 'бут.', packQuantity: 250, packUnit: 'мл' })).toBe('1 уп.')
+    expect(packsPlusText(250, 'мл', { unit: 'бут.', packQuantity: 0.25, packUnit: 'кг' })).toBe('1 уп.')
+    expect(packsPlusText(500, 'мл', { unit: 'уп.', packQuantity: 250, packUnit: 'мл' })).toBe('2 уп.')
   })
 
   it('без фасовки и без перевода единиц упаковки не считаются', () => {
     expect(packsPlusText(52.5, 'кг', { unit: 'кг' })).toBeUndefined()
     expect(packsPlusText(500, 'г', { unit: 'л', packQuantity: 1 })).toBeUndefined()
+    expect(packsPlusText(250, 'мл', { unit: 'бут.', packQuantity: 1 })).toBeUndefined()
   })
 })
 
@@ -232,11 +237,14 @@ describe('потребность на сезон по всем применен�
     const need = materialSeasonNeed(withObjectRate, { groups: [], works: [work({ title: 'Обработка бойлера', workKind: 'Хозяйственные работы', objectIds: ['boiler'] })], objects: [boiler], today: '2026-05-01' })
     expect(need.lines).toEqual([{ label: 'Обработка бойлера', text: '250 мл — 0,25 уп.' }])
     expect(need.total).toBe('250 мл — 0,25 уп.')
-    const bottled = { ...withObjectRate, unit: 'уп.', packQuantity: 1, packUnit: 'л' } as unknown as Consumable
+    const bottled = { ...withObjectRate, unit: 'бут.', packQuantity: 250, packUnit: 'мл' } as unknown as Consumable
     const bottles = materialSeasonNeed(bottled, { groups: [], works: [work({ title: 'Обработка бойлера', workKind: 'Хозяйственные работы', objectIds: ['boiler'] })], objects: [boiler], today: '2026-05-01' })
-    expect(bottles.lines).toEqual([{ label: 'Обработка бойлера', text: '250 мл — 0,25 уп.' }])
-    expect(bottles.total).toBe('250 мл — 0,25 уп.')
-    expect(workMaterialPlan(bottled, 1, [], 'objects', [], 'Хозяйственные работы', '', '', ['boiler']).unitsNeed).toBe(0.25)
+    expect(bottles.lines).toEqual([{ label: 'Обработка бойлера', text: '250 мл — 1 уп.' }])
+    expect(bottles.total).toBe('250 мл — 1 уп.')
+    expect(workMaterialPlan(bottled, 1, [], 'objects', [], 'Хозяйственные работы', '', '', ['boiler']).unitsNeed).toBe(1)
+    const byMass = { ...bottled, packQuantity: 0.25, packUnit: 'кг' } as unknown as Consumable
+    expect(workMaterialPlan(byMass, 1, [], 'objects', [], 'Хозяйственные работы', '', '', ['boiler']).unitsNeed).toBe(1)
+    expect(workMaterialPlan(byMass, 1, [], 'objects', [], 'Хозяйственные работы', '250', 'мл', ['boiler']).unitsNeed).toBe(1)
   })
 
   it('работы с группами не считаются отдельно — их доля уже в связках', () => {
