@@ -28,6 +28,27 @@ describe('обмен справочниками между устройства�
     expect(await marks(phone)).toEqual([])
   })
 
+  it('убранный вид работ не возвращается после синхронизации со вторым устройством', async () => {
+    const cloud = new MemoryCloud()
+    const phone = device()
+    const tablet = device()
+    for (const database of [phone, tablet]) {
+      await database.settings.put({ key: 'workKinds', value: ['Полив', 'Прочее'] })
+      await database.settings.put({ key: 'dictionariesUpdatedAt', value: '2026-11-02T10:00:00.000Z' })
+    }
+    await syncDictionaries(phone, cloud, at('2026-11-02T12:00:00.000Z'))
+    await syncDictionaries(tablet, cloud, at('2026-11-02T18:00:00.000Z'))
+
+    await phone.settings.put({ key: 'workKinds', value: ['Прочее'] })
+    await phone.settings.put({ key: 'removedWorkKinds', value: { Полив: '2026-11-03T10:00:00.000Z' } })
+    await phone.settings.put({ key: 'dictionariesUpdatedAt', value: '2026-11-03T10:00:00.000Z' })
+    await syncDictionaries(phone, cloud, at('2026-11-03T12:00:00.000Z'))
+    await syncDictionaries(tablet, cloud, at('2026-11-03T18:00:00.000Z'))
+    expect((await tablet.settings.get('workKinds'))?.value).toEqual(['Прочее'])
+    await syncDictionaries(phone, cloud, at('2026-11-03T20:00:00.000Z'))
+    expect((await phone.settings.get('workKinds'))?.value).toEqual(['Прочее'])
+  })
+
   it('файл старой версии программы без отметок оставляет стандартные виды без растений', async () => {
     const cloud = new MemoryCloud()
     await cloud.write(

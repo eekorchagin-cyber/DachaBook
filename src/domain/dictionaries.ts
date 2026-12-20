@@ -57,6 +57,8 @@ export interface DictionarySnapshot {
   /** Виды работ «Дом, техника, хозяйство»: уход за растениями к ним не относится. */
   nonPlantWorkKinds: string[]
   workKindRenames: Record<string, string>
+  /** Когда вид работ убрали из списка: название → время. Иначе другое устройство вернёт его объединением списков. */
+  removedWorkKinds?: Record<string, string>
   consumableUnits: string[]
   consumableKinds: string[]
   workConditions: string[]
@@ -77,6 +79,35 @@ export function applyRenames(names: string[], renames: Record<string, string>): 
   return next
 }
 
+function laterTime(left?: string, right?: string): string | undefined {
+  if (!left) return right
+  if (!right) return left
+  return left > right ? left : right
+}
+
+function removalTime(removed: Record<string, string>, name: string): string | undefined {
+  if (removed[name]) return removed[name]
+  const found = Object.entries(removed).find(([key]) => same(key, name))
+  return found?.[1]
+}
+
+/** Убранный вид остаётся убранным, пока его снова не вернули в список уже после удаления. */
+function mergeRemovals(local: DictionarySnapshot, remote: DictionarySnapshot, renames: Record<string, string>): Record<string, string> {
+  const next: Record<string, string> = {}
+  for (const source of [local.removedWorkKinds ?? {}, remote.removedWorkKinds ?? {}]) {
+    for (const [name, at] of Object.entries(source)) {
+      const resolved = resolveRename(renames, name)
+      const previous = removalTime(next, resolved)
+      next[resolved] = laterTime(previous, at) ?? at
+    }
+  }
+  return Object.fromEntries(Object.entries(next).sort(([left], [right]) => left.localeCompare(right, 'ru')))
+}
+
+function listedAfterRemoval(side: DictionarySnapshot, name: string, removedAt: string, renames: Record<string, string>): boolean {
+  return side.updatedAt > removedAt && side.workKinds.some((item) => same(resolveRename(renames, item), name))
+}
+
 /** Сливает справочники двух устройств: переименование «Подкормка» → «Внесение удобрений» применяется и к старому списку. */
 export function mergeDictionaries(local: DictionarySnapshot, remote: DictionarySnapshot | null): DictionarySnapshot {
   if (!remote) {
@@ -84,6 +115,7 @@ export function mergeDictionaries(local: DictionarySnapshot, remote: DictionaryS
       ...local,
       workKinds: sortAlphabet(local.workKinds),
       nonPlantWorkKinds: sortAlphabet(local.nonPlantWorkKinds),
+      removedWorkKinds: local.removedWorkKinds ?? {},
       consumableUnits: sortAlphabet(local.consumableUnits),
       consumableKinds: sortAlphabet(local.consumableKinds),
       workConditions: sortAlphabet(local.workConditions),
@@ -91,14 +123,21 @@ export function mergeDictionaries(local: DictionarySnapshot, remote: DictionaryS
   }
   const localNewer = local.updatedAt >= remote.updatedAt
   const renames = localNewer ? { ...remote.workKindRenames, ...local.workKindRenames } : { ...local.workKindRenames, ...remote.workKindRenames }
+  const removedWorkKinds = mergeRemovals(local, remote, renames)
+  const kept = (name: string) => {
+    const removedAt = removalTime(removedWorkKinds, name)
+    if (!removedAt) return true
+    return listedAfterRemoval(local, name, removedAt, renames) || listedAfterRemoval(remote, name, removedAt, renames)
+  }
   return {
     updatedAt: local.updatedAt > remote.updatedAt ? local.updatedAt : remote.updatedAt,
-    workKinds: sortAlphabet(applyRenames(unionLists(local.workKinds, remote.workKinds), renames)),
+    workKinds: sortAlphabet(applyRenames(unionLists(local.workKinds, remote.workKinds), renames)).filter(kept),
     // Отметка — свойство вида, а не список: объединение вернуло бы снятую отметку. Действуют отметки с того устройства, где справочники менялись позже.
     nonPlantWorkKinds: sortAlphabet(
       applyRenames(localNewer || !remote.nonPlantWorkKinds ? local.nonPlantWorkKinds : remote.nonPlantWorkKinds, renames),
-    ),
+    ).filter(kept),
     workKindRenames: renames,
+    removedWorkKinds,
     consumableUnits: sortAlphabet(unionLists(local.consumableUnits, remote.consumableUnits)),
     consumableKinds: sortAlphabet(unionLists(local.consumableKinds, remote.consumableKinds)),
     workConditions: sortAlphabet(unionLists(local.workConditions, remote.workConditions)),
@@ -113,6 +152,7 @@ export function sameDictionaries(a: DictionarySnapshot, b: DictionarySnapshot): 
     list(a.consumableUnits, b.consumableUnits) &&
     list(a.consumableKinds, b.consumableKinds) &&
     list(a.workConditions, b.workConditions) &&
-    JSON.stringify(a.workKindRenames) === JSON.stringify(b.workKindRenames)
+    JSON.stringify(a.workKindRenames) === JSON.stringify(b.workKindRenames) &&
+    JSON.stringify(a.removedWorkKinds ?? {}) === JSON.stringify(b.removedWorkKinds ?? {})
   )
 }

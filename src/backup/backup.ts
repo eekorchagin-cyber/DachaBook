@@ -62,7 +62,7 @@ deletedAt (если в корзине) и checksum — SHA-256 содержим�
 Пароли, токены и личные настройки устройства в копию не входят.
 `
 
-const SHARED_SETTINGS = ['workKinds', 'workKindRenames', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions', 'plotAddress', 'plotLocation', 'plotPhotoId']
+const SHARED_SETTINGS = ['workKinds', 'workKindRenames', 'removedWorkKinds', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions', 'plotAddress', 'plotLocation', 'plotPhotoId']
 
 function extension(fileName: string): string {
   const match = fileName.match(/\.[A-Za-z0-9]{1,8}$/)
@@ -268,7 +268,7 @@ export async function restoreBackup(database: DiaryDatabase, data: ArrayBuffer):
   const shared = entries['settings/shared.json']
   if (shared) {
     const incoming = JSON.parse(strFromU8(shared)) as Partial<
-      Pick<AppSettings, 'workKinds' | 'workKindRenames' | 'nonPlantWorkKinds' | 'consumableUnits' | 'consumableKinds' | 'workConditions' | 'plotAddress' | 'plotLocation' | 'plotPhotoId'>
+      Pick<AppSettings, 'workKinds' | 'workKindRenames' | 'removedWorkKinds' | 'nonPlantWorkKinds' | 'consumableUnits' | 'consumableKinds' | 'workConditions' | 'plotAddress' | 'plotLocation' | 'plotPhotoId'>
     >
     const local = async <K extends keyof AppSettings>(key: K) => ((await database.settings.get(key))?.value as AppSettings[K] | undefined) ?? DEFAULT_SETTINGS[key]
     if (incoming.plotAddress && !(await database.settings.get('plotAddress'))?.value) await database.settings.put({ key: 'plotAddress', value: incoming.plotAddress })
@@ -277,10 +277,11 @@ export async function restoreBackup(database: DiaryDatabase, data: ArrayBuffer):
     // Отметки видов — свойство, а не список: из копии они приходят целиком, пока здесь их не настраивали.
     const marksRow = await database.settings.get('nonPlantWorkKinds')
     const current: DictionarySnapshot = {
-      updatedAt: '',
+      updatedAt: ((await database.settings.get('dictionariesUpdatedAt'))?.value as string | undefined) ?? '',
       workKinds: await local('workKinds'),
       nonPlantWorkKinds: marksRow ? await local('nonPlantWorkKinds') : (incoming.nonPlantWorkKinds ?? DEFAULT_SETTINGS.nonPlantWorkKinds),
       workKindRenames: await local('workKindRenames'),
+      removedWorkKinds: await local('removedWorkKinds'),
       consumableUnits: await local('consumableUnits'),
       consumableKinds: await local('consumableKinds'),
       workConditions: await local('workConditions'),
@@ -290,12 +291,14 @@ export async function restoreBackup(database: DiaryDatabase, data: ArrayBuffer):
       workKinds: incoming.workKinds ?? [],
       nonPlantWorkKinds: incoming.nonPlantWorkKinds ?? [],
       workKindRenames: incoming.workKindRenames ?? {},
+      removedWorkKinds: incoming.removedWorkKinds ?? {},
       consumableUnits: incoming.consumableUnits ?? [],
       consumableKinds: incoming.consumableKinds ?? [],
       workConditions: incoming.workConditions ?? [],
     })
     await database.settings.bulkPut([
       { key: 'workKinds', value: merged.workKinds },
+      { key: 'removedWorkKinds', value: merged.removedWorkKinds ?? {} },
       { key: 'nonPlantWorkKinds', value: merged.nonPlantWorkKinds },
       { key: 'consumableUnits', value: merged.consumableUnits },
       { key: 'consumableKinds', value: merged.consumableKinds },

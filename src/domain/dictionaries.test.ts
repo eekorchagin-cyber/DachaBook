@@ -91,6 +91,24 @@ describe('справочники', () => {
     expect(sameDictionaries(local, old as DictionarySnapshot)).toBe(false)
   })
 
+  it('убранный вид работ не возвращается со старого списка другого устройства', () => {
+    const phone: DictionarySnapshot = {
+      updatedAt: '2026-11-02T00:00:00.000Z',
+      workKinds: ['Прочее'],
+      nonPlantWorkKinds: ['Прочее'],
+      workKindRenames: {},
+      removedWorkKinds: { Полив: '2026-11-02T00:00:00.000Z' },
+      consumableUnits: [],
+      consumableKinds: [],
+      workConditions: [],
+    }
+    const tablet: DictionarySnapshot = { ...phone, updatedAt: '2026-11-01T00:00:00.000Z', workKinds: ['Полив', 'Прочее'], removedWorkKinds: {} }
+    expect(mergeDictionaries(phone, tablet).workKinds).toEqual(['Прочее'])
+    expect(mergeDictionaries(tablet, phone).workKinds).toEqual(['Прочее'])
+    const returned: DictionarySnapshot = { ...tablet, updatedAt: '2026-11-03T00:00:00.000Z', workKinds: ['Полив', 'Прочее'] }
+    expect(mergeDictionaries(returned, phone).workKinds).toEqual(['Полив', 'Прочее'])
+  })
+
   it('переименование вида относится и к его отметке', () => {
     const local: DictionarySnapshot = { updatedAt: '2026-11-05T00:00:00.000Z', workKinds: ['Полив', 'Разное'], nonPlantWorkKinds: ['Прочее'], workKindRenames: { Прочее: 'Разное' }, consumableUnits: [], consumableKinds: [], workConditions: [] }
     const remote: DictionarySnapshot = { ...local, updatedAt: '', workKinds: ['Полив', 'Прочее'], nonPlantWorkKinds: ['Прочее'], workKindRenames: {} }

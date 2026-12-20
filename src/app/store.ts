@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { UNITS } from '../domain/consumables'
-import { applyRenames, sortAlphabet } from '../domain/dictionaries'
+import { applyRenames, cleanItem, sortAlphabet } from '../domain/dictionaries'
 import type { PlotLocation } from '../domain/location'
 import { db } from '../storage/db'
 import { Repository } from '../storage/repository'
@@ -20,6 +20,8 @@ export interface AppSettings {
   workKindRenames: Record<string, string>
   /** Виды работ «Дом, техника, хозяйство»: уход за растениями к ним не относится. Остальные виды — уход за растениями. */
   nonPlantWorkKinds: string[]
+  /** Когда вид работ убрали из списка: название → время. Нужно, чтобы синхронизация не вернула убранный вид. */
+  removedWorkKinds: Record<string, string>
   consumableUnits: string[]
   /** Виды расходных материалов: удобрение, масло, бытовая химия. Без остатков и норм. */
   consumableKinds: string[]
@@ -59,6 +61,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     'Прочее',
   ],
   workKindRenames: {},
+  removedWorkKinds: {},
   nonPlantWorkKinds: ['Прочее', 'Уборка листвы и мусора', 'Уборка снега', 'Хозяйственные работы'],
   consumableUnits: UNITS,
   consumableKinds: ['Удобрение', 'Средство защиты', 'Семена и посадочный материал', 'Горюче-смазочные', 'Бытовая химия'],
@@ -79,7 +82,7 @@ export async function getSetting<K extends keyof AppSettings>(key: K): Promise<A
   return (row?.value as AppSettings[K] | undefined) ?? DEFAULT_SETTINGS[key]
 }
 
-const DICTIONARY_KEYS = ['workKinds', 'workKindRenames', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions'] as const
+const DICTIONARY_KEYS = ['workKinds', 'workKindRenames', 'removedWorkKinds', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions'] as const
 
 const SORTED_LISTS = ['workKinds', 'nonPlantWorkKinds', 'consumableUnits', 'consumableKinds', 'workConditions'] as const
 
@@ -87,6 +90,12 @@ export async function setSetting<K extends keyof AppSettings>(key: K, value: App
   const stored = (SORTED_LISTS as readonly string[]).includes(key) ? sortAlphabet(value as string[]) : value
   await db.settings.put({ key, value: stored })
   if (key === 'authorName') currentAuthor = value as string
+  if (key === 'workKinds') {
+    const kept = new Set((stored as string[]).map((item) => cleanItem(item).toLowerCase().replace(/ё/g, 'е')))
+    const removed = ((await db.settings.get('removedWorkKinds'))?.value as Record<string, string> | undefined) ?? {}
+    const next = Object.fromEntries(Object.entries(removed).filter(([name]) => !kept.has(cleanItem(name).toLowerCase().replace(/ё/g, 'е'))))
+    if (Object.keys(next).length !== Object.keys(removed).length) await db.settings.put({ key: 'removedWorkKinds', value: next })
+  }
   if ((DICTIONARY_KEYS as readonly string[]).includes(key)) {
     await db.settings.put({ key: 'dictionariesUpdatedAt', value: new Date().toISOString() })
   }

@@ -30,6 +30,7 @@ export async function removeWorkKind(kind: string): Promise<boolean> {
   const message = used > 0 ? `Убрать «${kind}» из списка? В ${used} записях дневника вид работы останется, но для новых записей его не будет.` : `Убрать «${kind}» из списка?`
   if (!confirm(message)) return false
   await setSetting('workKinds', (await getSetting('workKinds')).filter((item) => item !== kind))
+  await setSetting('removedWorkKinds', { ...(await getSetting('removedWorkKinds')), [kind]: new Date().toISOString() })
   return true
 }
 
