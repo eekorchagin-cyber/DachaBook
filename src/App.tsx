@@ -86,11 +86,12 @@ export default function App() {
       if (param) {
         return (
           <EventEditor
-            key={`${param}-${route.query.get('type') ?? ''}-${route.query.get('plan') ?? ''}-${route.query.get('water') ?? ''}-${route.query.get('photos') ?? ''}-${route.query.get('date') ?? ''}`}
+            key={`${param}-${route.query.get('type') ?? ''}-${route.query.get('plan') ?? ''}-${route.query.get('due') ?? ''}-${route.query.get('water') ?? ''}-${route.query.get('photos') ?? ''}-${route.query.get('date') ?? ''}`}
             id={param === 'new' ? undefined : param}
             initialType={(route.query.get('type') as EventType | null) ?? 'work'}
             settings={settings}
             planId={route.query.get('plan') ?? undefined}
+            planDue={route.query.get('due') ?? undefined}
             waterId={route.query.get('water') ?? undefined}
             initialPhotoIds={route.query.get('photos')?.split(',').filter(Boolean)}
             initialComment={route.query.get('comment') ?? undefined}

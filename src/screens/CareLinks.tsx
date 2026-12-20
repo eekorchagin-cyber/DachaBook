@@ -46,6 +46,7 @@ export function CareLinks({
   returnPath,
   draftArea,
   draftConsumable,
+  showHeading = true,
 }: {
   plantGroupId?: string
   workKind?: string
@@ -56,6 +57,8 @@ export function CareLinks({
   draftConsumable?: Partial<
     Pick<Consumable, 'unit' | 'ratePerM2' | 'rateUnit' | 'packQuantity' | 'packUnit' | 'applications' | 'instructionRecurrence' | 'instructionPeriods' | 'instructionSchedule'>
   >
+  /** Прятать свой заголовок, когда блок встроен в раздел с общим заголовком (карточка материала). */
+  showHeading?: boolean
 }) {
   const lines = useFertilizerLines({ plantGroupId, workKind, consumableId, draftArea, draftConsumable })
   const groups = useLiveQuery(() => db.plantGroups.filter((group) => !group.deletedAt).toArray(), []) ?? []
@@ -70,7 +73,7 @@ export function CareLinks({
 
   return (
     <section className="care-links">
-      <h3 className="block-title">{title}</h3>
+      {showHeading && <h3 className="block-title">{title}</h3>}
       <p className="hint">
         Потребность считают от группы растений: площадь группы × норма на 1 м² × сколько раз за сезон. Норма и кратность по умолчанию — из карточки материала (в том числе из графика инструкции), для каждой группы их можно изменить. Объект участка норму не задаёт.
       </p>

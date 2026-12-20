@@ -2,7 +2,7 @@ import { quantityText } from './consumables'
 import { workTimes } from './applications'
 import { fertilizerLines, plantUseRate } from './careLinks'
 import { parseNonNegative, parseQuantity } from './consumables'
-import { buyPackages, convertQuantity, purchasePlan, rateAreas, substanceUnit, type AreaKind } from './purchases'
+import { buyPackages, convertQuantity, purchasePlan, quantityInPacks, rateAreas, substanceUnit, type AreaKind } from './purchases'
 import type { Consumable, PlanWork } from './types'
 import type { CountSource } from './workTiming'
 
@@ -44,7 +44,8 @@ export interface WorkMaterialPlan {
 /**
  * Расход материала в работе плана.
  * Свой расход («на 1 раз для этой работы») важнее всего. Иначе для групп растений каждая считается по своей связке
- * (норма и кратность) с запасом из карточки материала; без групп — по площади объектов и общей норме материала.
+ * (норма и кратность) с запасом из карточки материала; без групп — расход по объектам работы из карточки материала,
+ * затем запасной «на 1 раз для оборудования», затем площадь объектов и общая норма материала.
  */
 export function workMaterialPlan(
   item: Consumable,
@@ -55,6 +56,7 @@ export function workMaterialPlan(
   workKind: string,
   rate: string,
   rateUnit = '',
+  objectIds: string[] = [],
 ): WorkMaterialPlan {
   const manualQty = parseQuantity(rate)
   if (manualQty !== undefined) {
@@ -66,8 +68,7 @@ export function workMaterialPlan(
     const inSubstance = convertQuantity(need, spendUnit, substance)
     const measureUnit = inSubstance !== null ? substance : spendUnit
     const shown = inSubstance !== null ? round3(inSubstance) : need
-    const inAccounting = convertQuantity(shown, measureUnit, item.unit)
-    const unitsNeed = inAccounting !== null && item.packQuantity ? round3(inAccounting / item.packQuantity) : undefined
+    const unitsNeed = quantityInPacks(shown, measureUnit, item)
     return {
       source: 'season',
       measureUnit,
@@ -134,12 +135,33 @@ export function workMaterialPlan(
         formula: formulas.join('; ') || undefined,
         used: 0,
         stock: undefined,
-        unitsNeed: item.packQuantity && need > 0 ? rounded(need / item.packQuantity) : undefined,
+        unitsNeed: need > 0 ? quantityInPacks(need, measureUnit, item) : undefined,
         toBuy: undefined,
         packs: undefined,
         warnings,
         sources,
       }
+    }
+  }
+  // Расход «на 1 раз» по конкретным объектам работы (масло для косилки, уксус для бойлера): важнее запасного и нормы на площадь.
+  const byObject = objectPerUseRate(item, objectIds)
+  if (byObject) {
+    return {
+      ...purchasePlan({
+        unit: item.unit,
+        seasonQuantity: byObject.quantity * Math.max(1, times || 1),
+        packQuantity: item.packQuantity,
+        packUnit: item.packUnit,
+        areas,
+        areaKind,
+        usedThisYear: 0,
+        pastUsage: [],
+      }),
+      perUse: byObject.quantity,
+      measureUnit: byObject.unit || item.unit,
+      formula: `${quantityText(byObject.quantity, byObject.unit || item.unit)} × ${Math.max(1, times || 1)} = ${quantityText(byObject.quantity * Math.max(1, times || 1), byObject.unit || item.unit)}`,
+      unitsNeed: quantityInPacks(byObject.quantity * Math.max(1, times || 1), byObject.unit || item.unit, item),
+      sources: [{ times, byLink: false }],
     }
   }
   // Без групп и нормы по площади: расход «на 1 раз для оборудования» из карточки материала (масло, уксус).
@@ -157,6 +179,8 @@ export function workMaterialPlan(
       }),
       perUse: item.perUseQuantity,
       measureUnit: item.perUseUnit || item.unit,
+      formula: `${quantityText(item.perUseQuantity, item.perUseUnit || item.unit)} × ${Math.max(1, times || 1)} = ${quantityText(item.perUseQuantity * Math.max(1, times || 1), item.perUseUnit || item.unit)}`,
+      unitsNeed: quantityInPacks(item.perUseQuantity * Math.max(1, times || 1), item.perUseUnit || item.unit, item),
       sources: [{ times, byLink: false }],
     }
   }
@@ -188,8 +212,9 @@ export function materialBuy(
   workKind: string,
   rate: string,
   rateUnit = '',
+  objectIds: string[] = [],
 ): { packs?: number; buy?: number; planNeed?: number; measureUnit: string } {
-  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit)
+  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit, objectIds)
   const packs = item.packQuantity ? plan.unitsNeed : undefined
   return { packs, buy: buyPackages(packs, parseNonNegative(stock)), planNeed: plan.need, measureUnit: plan.measureUnit || item.unit }
 }
@@ -247,38 +272,77 @@ export function ownWorkRate(
   return rate && isOwnRate(rate, item, areas) ? rate : undefined
 }
 
+/**
+ * Расход «на 1 раз» по объектам работы из карточки материала (масло для косилки, уксус для бойлера).
+ * Суммируется по объектам, у которых он задан; единицы приводятся к единице первого найденного.
+ * Непереводимая единица — расход не подставляется вовсе.
+ */
+export function objectPerUseRate(item: Pick<Consumable, 'perUseByObject' | 'unit'>, objectIds: string[]): WorkRate | undefined {
+  const rates = objectIds.flatMap((id) => {
+    const rate = item.perUseByObject?.[id]
+    return rate && rate.quantity > 0 ? [rate] : []
+  })
+  if (rates.length === 0) return undefined
+  const unit = rates[0].unit?.trim() || item.unit
+  let sum = 0
+  for (const rate of rates) {
+    const converted = convertQuantity(rate.quantity, rate.unit?.trim() || item.unit, unit)
+    if (converted === null) return undefined
+    sum += converted
+  }
+  return { quantity: round3(sum), unit }
+}
+
 /** «5 уп. + 2,5 кг»: целые упаковки по фасовке и остаток. Упаковки не считаются без фасовки или когда единицы не переводятся. */
 export function packsPlusText(totalInUnit: number, unit: string, item: Pick<Consumable, 'unit' | 'packQuantity' | 'packUnit'>): string | undefined {
   if (!item.packQuantity || !(totalInUnit > 0)) return undefined
-  const inAccounting = convertQuantity(totalInUnit, unit, item.unit)
-  const inPacks = inAccounting !== null ? inAccounting / item.packQuantity : convertQuantity(1, unit, item.packUnit ?? '') === null ? undefined : totalInUnit / item.packQuantity
+  const inPacks = quantityInPacks(totalInUnit, unit, item)
   if (inPacks === undefined || !(inPacks > 0)) return undefined
   const whole = Math.floor(inPacks + 1e-9)
-  const rest = round3((inAccounting !== null ? inAccounting : totalInUnit) - whole * item.packQuantity)
   if (whole === 0) return `${round3(inPacks).toLocaleString('ru-RU', { maximumFractionDigits: 3 })} уп.`
-  return rest > 0 ? `${whole} уп. + ${quantityText(rest, inAccounting !== null ? item.unit : item.packUnit ?? unit)}` : `${whole} уп.`
+  const rest = round3((inPacks - whole) * item.packQuantity)
+  const restUnit = item.packUnit?.trim() || item.unit
+  return rest > 0 ? `${whole} уп. + ${quantityText(rest, restUnit)}` : `${whole} уп.`
 }
 
 /** Работа, по которой считается сезонная потребность материала. */
 export type SeasonWork = Pick<
   PlanWork,
-  'id' | 'active' | 'deletedAt' | 'workKind' | 'plantGroupIds' | 'objectIds' | 'consumableIds' | 'consumableRates' | 'recurrence' | 'periods' | 'seasonSchedule'
+  'id' | 'title' | 'active' | 'deletedAt' | 'workKind' | 'plantGroupIds' | 'objectIds' | 'consumableIds' | 'consumableRates' | 'recurrence' | 'periods' | 'seasonSchedule'
 >
+
+/** Строка расчёта сезонной потребности: применение и сколько на него уходит. */
+export interface SeasonNeedLine {
+  label: string
+  text: string
+}
+
+export interface SeasonNeed {
+  lines: SeasonNeedLine[]
+  /** Итог по единицам измерения: «52,5 кг — 5 уп. + 2,5 кг», «—», если применений нет. */
+  total: string
+}
 
 /**
  * Сколько материала нужно на сезон по всем применениям: связки групп растений (площадь × норма × кратность)
- * плюс работы без групп — оборудование и объекты (свой расход на 1 раз × срок работы).
+ * плюс работы без групп — оборудование и объекты (свой расход на 1 раз, расход по объектам или норма по площади × срок работы).
  * Работы с группами представлены через связки своих групп, чтобы не считать дважды.
  */
 export function materialSeasonNeed(
   item: Consumable,
   input: { groups: { id: string; name: string; areaM2?: number; objectIds?: string[]; deletedAt?: string }[]; works: SeasonWork[]; objects: { id: string; name: string; areaM2?: number; type?: string }[]; today: string },
-): string {
-  const lines = fertilizerLines({ consumables: [item], groups: input.groups, works: input.works, today: input.today })
+): SeasonNeed {
+  const lines: SeasonNeedLine[] = []
   const perUnit = new Map<string, number>()
-  for (const line of lines) {
-    if (line.need === undefined) continue
-    perUnit.set(line.measureUnit, (perUnit.get(line.measureUnit) ?? 0) + line.need)
+  const addNeed = (label: string, need: number | undefined, measureUnit: string) => {
+    if (need === undefined) return
+    const rounded = round3(need)
+    perUnit.set(measureUnit, (perUnit.get(measureUnit) ?? 0) + rounded)
+    const packs = packsPlusText(rounded, measureUnit, item)
+    lines.push({ label, text: `${quantityText(rounded, measureUnit)}${packs ? ` — ${packs}` : ''}` })
+  }
+  for (const line of fertilizerLines({ consumables: [item], groups: input.groups, works: input.works, today: input.today })) {
+    addNeed(`${line.groupName} (${line.workKind})`, line.need, line.measureUnit)
   }
   const withoutGroups = input.works.filter(
     (work) => !work.deletedAt && work.active && work.plantGroupIds.length === 0 && (work.consumableIds ?? []).includes(item.id),
@@ -286,13 +350,13 @@ export function materialSeasonNeed(
   for (const work of withoutGroups) {
     const rated = workRateAreas(work, input.groups, input.objects)
     const own = ownWorkRate(work, item, rated.areas)
-    const plan = workMaterialPlan(item, workTimes(work, input.today), rated.areas, rated.areaKind, rated.linked, work.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '')
-    if (plan.need !== undefined) perUnit.set(plan.measureUnit, (perUnit.get(plan.measureUnit) ?? 0) + plan.need)
+    const plan = workMaterialPlan(item, workTimes(work, input.today), rated.areas, rated.areaKind, rated.linked, work.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '', work.objectIds)
+    if (work.title?.trim()) addNeed(work.title, plan.need, plan.measureUnit)
   }
   const parts = [...perUnit.entries()].map(([unit, total]) => {
     const rounded = round3(total)
     const packs = packsPlusText(rounded, unit, item)
     return `${quantityText(rounded, unit)}${packs ? ` — ${packs}` : ''}`
   })
-  return parts.length > 0 ? parts.join(' + ') : '—'
+  return { lines, total: parts.length > 0 ? parts.join(' + ') : '—' }
 }

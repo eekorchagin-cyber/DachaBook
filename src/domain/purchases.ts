@@ -46,6 +46,21 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000
 }
 
+/**
+ * Сколько упаковок в указанном количестве.
+ * Учёт в кг или л — деление на фасовку. Учёт в упаковках — перевод в содержимое одной упаковки (мл → л), затем деление.
+ * Количество уже в упаковках не делят на литры фасовки.
+ */
+export function quantityInPacks(quantity: number, unit: string, item: { unit: string; packQuantity?: number; packUnit?: string }): number | undefined {
+  if (!item.packQuantity || !(item.packQuantity > 0)) return undefined
+  const inAccounting = convertQuantity(quantity, unit, item.unit)
+  if (inAccounting !== null) return item.packUnit ? round3(inAccounting) : round3(inAccounting / item.packQuantity)
+  const packUnit = item.packUnit?.trim()
+  if (!packUnit) return undefined
+  const inPack = convertQuantity(quantity, unit, packUnit)
+  return inPack === null ? undefined : round3(inPack / item.packQuantity)
+}
+
 /** Перевод массы (г ↔ кг) и объёма (мл ↔ л). Несовместимые единицы — null. */
 export function convertQuantity(quantity: number, from: string, to: string): number | null {
   const source = unitKey(from)

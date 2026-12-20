@@ -1,5 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { localPath, navigate, useRoute } from '../app/router'
 import { repo, type AppSettings } from '../app/store'
 import { workTimes } from '../domain/applications'
@@ -8,7 +9,7 @@ import { todayAtSite } from '../domain/dates'
 import { isObservationHint, OBSERVATION_HINTS } from '../domain/observations'
 import { HOUSE_CARE_LABEL, isPlantCareKind, isPlantCareWork, plantCareLabel, plantCareOverride, PLANT_CARE_LABEL } from '../domain/plantCare'
 import { buyPackages, packagesFromStore, packagesToStore, rateAreas } from '../domain/purchases'
-import { isOwnRate, materialBuy, packsPlusText, workMaterialPlan, workRateAreas, type LinkedGroup, type RatedArea, type WorkRate } from '../domain/workMaterials'
+import { isOwnRate, materialBuy, objectPerUseRate, packsPlusText, workMaterialPlan, workRateAreas, type LinkedGroup, type RatedArea, type WorkRate } from '../domain/workMaterials'
 import { GrowingTextarea } from '../ui/GrowingTextarea'
 import type { ShoppingDraft } from '../domain/shopping'
 import { addToShoppingList } from '../plan/shoppingActions'
@@ -16,12 +17,13 @@ import { excerptAround, includesAllWords, normalizeText } from '../domain/diaryF
 import { periodText, scheduleText } from '../domain/labels'
 import { errorText } from '../lib/format'
 import type { Consumable, DiaryEvent, DocInput, PlanPeriod, PlanWork, PlantGroup, SeasonSchedule, WorkCondition } from '../domain/types'
-import { attachPlanWork, dismissPlanSuggestions, markDone, setSeason, skipOccurrence, undoMark } from '../plan/actions'
+import { attachPlanWork, dismissPlanSuggestions, linkedPlanEvents, markDone, removeArchivedWork, setSeason, skipOccurrence, undoMark } from '../plan/actions'
 import { useWorkContext } from '../plan/context'
 import { useWorkStatuses } from '../plan/useWorkStatuses'
 import { dateText } from '../plan/frost'
 import { isUpcoming, seasonStartYear, seasonWindow, WORK_STATES, type WorkStatus } from '../plan/status'
 import { db } from '../storage/db'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { EmptyState, Screen } from '../ui/Screen'
 import { PhotoFields } from '../ui/PhotoFields'
 import { defaultSchedule, PeriodsEditor, scheduleProblem, SeasonEditor } from '../ui/ScheduleEditors'
@@ -157,7 +159,7 @@ function WorkItem({
   const latestDone = (work.doneDates ?? []).filter(inSeason).sort().at(-1)
   const canUndo = !!work.seasons[currentYear] || !!latestSkip || !!latestDone
   const open = status.state !== 'done' && status.state !== 'skipped' && !(work.condition && status.state === 'planned')
-  const diaryHref = `/diary/new?plan=${work.id}${status.date && status.date > today ? `&date=${status.date}` : ''}`
+  const diaryHref = `/diary/new?plan=${work.id}${status.date && status.date > today ? `&date=${status.date}` : ''}${status.date ? `&due=${status.date}` : ''}`
   const undoLabel =
     status.state === 'skipped'
       ? 'Вернуть в этот год'
@@ -207,7 +209,7 @@ function WorkItem({
                   Сделано
                 </button>
                 {(status.state === 'ready' || status.state === 'overdue') && (
-                  <ActionButton secondary onRun={() => markDone(work.id, today)}>
+                  <ActionButton secondary onRun={() => markDone(work.id, status.date ?? today)}>
                     Без записи в дневник
                   </ActionButton>
                 )}
@@ -282,6 +284,8 @@ function WorkMaterials({
   plantCare,
   timing,
   today,
+  objectIds,
+  objects,
   onAdd,
   onStock,
   onSave,
@@ -307,6 +311,10 @@ function WorkMaterials({
   /** Сроки работы в форме: с ними сравнивается инструкция материала. */
   timing: WorkTiming
   today: string
+  /** Объекты и оборудование работы: по ним из карточки материала берётся расход на 1 раз. */
+  objectIds: string[]
+  /** Нужны для подсказки: по какому объекту взят расход из карточки материала. */
+  objects: { id: string; name: string }[]
   onAdd: (id: string) => Promise<void>
   onStock: (id: string, value: string) => void
   onSave: (id: string) => Promise<void>
@@ -327,7 +335,7 @@ function WorkMaterials({
     .sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   const available = consumables.filter((item) => item.active && !consumableIds.includes(item.id)).sort((a, b) => a.name.localeCompare(b.name, 'ru'))
   const drafts: ShoppingDraft[] = selected.flatMap((item) => {
-    const { buy } = materialBuy(item, stocks[item.id] ?? '', times, areas, areaKind, groups, workKind, rates[item.id] ?? '', rateUnits[item.id] || item.unit)
+    const { buy } = materialBuy(item, stocks[item.id] ?? '', times, areas, areaKind, groups, workKind, rates[item.id] ?? '', rateUnits[item.id] || item.unit, objectIds)
     if (!(buy && buy > 0)) return []
     return [{ consumableId: item.id, name: item.name, quantity: buy, unit: 'уп.', workId }]
   })
@@ -353,6 +361,8 @@ function WorkMaterials({
           plantCare={plantCare}
           timing={timing}
           today={today}
+          objectIds={objectIds}
+          objects={objects}
           onStock={(value) => onStock(item.id, value)}
           onSave={() => onSave(item.id)}
           onRemove={() => onRemove(item.id)}
@@ -420,6 +430,8 @@ function MaterialNeed({
   plantCare,
   timing,
   today,
+  objectIds,
+  objects,
   onStock,
   onSave,
   onRemove,
@@ -441,6 +453,10 @@ function MaterialNeed({
   plantCare: boolean
   timing: WorkTiming
   today: string
+  /** Объекты и оборудование работы: по ним из карточки материала берётся расход на 1 раз. */
+  objectIds: string[]
+  /** Нужны для подсказки: по какому объекту взят расход из карточки материала. */
+  objects: { id: string; name: string }[]
   onStock: (value: string) => void
   onSave: () => Promise<void>
   onRemove: () => Promise<void>
@@ -453,7 +469,7 @@ function MaterialNeed({
   onRateUnit: (value: string) => void
 }) {
   const stockInvalid = !!stock.trim() && parseNonNegative(stock) === undefined
-  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit)
+  const plan = workMaterialPlan(item, times, areas, areaKind, groups, workKind, rate, rateUnit, objectIds)
   const sources = plan.sources
   const instruction = instructionHint(item, timing, today)
   // Одно число внесений на весь расчёт; разное по группам — undefined.
@@ -463,13 +479,16 @@ function MaterialNeed({
   const suggested = plan.perUse !== undefined && !rate.trim() ? num(plan.perUse) : rate
   const displayUnit = rate.trim() ? rateUnit : plan.measureUnit || rateUnit
   const perUseLabel = suggested.trim() ? `${suggested} ${displayUnit}` : ''
-  // «На 1 раз» в упаковках: расчёт или своё число, пересчитанное по фасовке материала.
-  const perUseShown = parseQuantity(rate) ?? plan.perUse ?? item.perUseQuantity
-  const perUsePacks = perUseShown === undefined ? undefined : packsPlusText(perUseShown, rate.trim() ? rateUnit : plan.measureUnit || item.perUseUnit || item.unit, item)
-  // Норма для оборудования из карточки материала — подсказка для работ без групп.
+  // Расход «на 1 раз» из карточки материала: по объектам работы, иначе запасной «для оборудования».
+  const byObject = objectPerUseRate(item, objectIds)
+  const cardRate = byObject ?? (item.perUseQuantity !== undefined ? { quantity: item.perUseQuantity, unit: item.perUseUnit } : undefined)
+  const perUseShown = parseQuantity(rate) ?? plan.perUse ?? cardRate?.quantity
+  const perUsePacks = perUseShown === undefined ? undefined : packsPlusText(perUseShown, rate.trim() ? rateUnit : plan.measureUnit || cardRate?.unit || item.unit, item)
+  // Подсказка о расходе из карточки материала — для работ без групп.
+  const rateSources = objectIds.flatMap((id) => (item.perUseByObject?.[id] ? [id] : []))
   const fromMaterial =
-    !rate.trim() && groups.length === 0 && item.perUseQuantity
-      ? ` Из карточки материала: ${quantityText(item.perUseQuantity, item.perUseUnit || item.unit)}.`
+    !rate.trim() && groups.length === 0 && cardRate
+      ? ` Из карточки материала${rateSources.length === 1 ? ` (для ${objects.find((entry) => entry.id === rateSources[0])?.name ?? 'объекта'})` : ''}: ${quantityText(cardRate.quantity, cardRate.unit || item.unit)}.`
       : ''
   // Инструкцию с датами работа берёт целиком; число без дат — только дополняет недостающими сроками.
   const currentTimes = timingTimes(timing, today)
@@ -509,7 +528,7 @@ function MaterialNeed({
             <input
               aria-label={`На 1 раз ${item.name}`}
               inputMode="decimal"
-              placeholder={plan.perUse !== undefined ? num(plan.perUse) : item.perUseQuantity !== undefined ? num(item.perUseQuantity) : 'Например: 400'}
+              placeholder={plan.perUse !== undefined ? num(plan.perUse) : cardRate ? num(cardRate.quantity) : 'Например: 400'}
               value={rate}
               onChange={(event) => onRate(event.target.value)}
             />
@@ -598,6 +617,7 @@ function WorkForm({
   presetGroupId,
   presetObjectId,
   onClose,
+  onRemoveArchived,
 }: {
   work?: PlanWork
   suggestion?: PlanSuggestion
@@ -609,6 +629,7 @@ function WorkForm({
   presetGroupId?: string
   presetObjectId?: string
   onClose: () => void
+  onRemoveArchived?: () => void
 }) {
   const [title, setTitle] = useState(work?.title ?? suggestion?.title ?? '')
   const [workKind, setWorkKind] = useState(work?.workKind ?? suggestion?.workKind ?? '')
@@ -779,14 +800,17 @@ function WorkForm({
       const item = consumables.find((entry) => entry.id === id)
       // У работы без сроков график берётся из инструкции материала и сохраняется вместе с ним.
       const next = item && emptyTiming(timing) ? instructionTiming(item, today) : undefined
-      // В работу без групп растений расход на 1 раз для оборудования берётся из карточки материала — его можно поправить.
-      const technical =
-        item?.perUseQuantity && plantGroupIds.length === 0 && !rateTextOf(id).trim() ? { [id]: { quantity: item.perUseQuantity, unit: item.perUseUnit } } : undefined
+      // В работу без групп растений расход на 1 раз берётся из карточки материала — по объектам работы, иначе запасной «для оборудования»; его можно поправить.
+      const suggested = item
+        ? objectPerUseRate(item, objectIds) ?? (item.perUseQuantity !== undefined ? { quantity: item.perUseQuantity, unit: item.perUseUnit } : undefined)
+        : undefined
+      const technical = suggested && plantGroupIds.length === 0 && !rateTextOf(id).trim() ? { [id]: suggested } : undefined
       const saved = await writeWork([...consumableIds, id], undefined, next, technical)
       if (next && saved) applyTiming(next)
-      if (technical && saved) {
-        setRateText((current) => ({ ...current, [id]: String(item!.perUseQuantity!) }))
-        if (item?.perUseUnit) setRateUnits((current) => ({ ...current, [id]: item!.perUseUnit! }))
+      if (technical && saved && item && suggested) {
+        setRateText((current) => ({ ...current, [id]: String(suggested.quantity) }))
+        const unit = suggested.unit
+        if (unit) setRateUnits((current) => ({ ...current, [id]: unit }))
       }
     } catch (caught) {
       setError(errorText(caught))
@@ -1034,6 +1058,8 @@ function WorkForm({
         plantCare={shownPlantCare}
         timing={timing}
         today={today}
+        objectIds={objectIds}
+        objects={objects}
         onAdd={addMaterial}
         onTakeInstruction={takeInstruction}
         onStock={(id, value) => setStocks((current) => ({ ...current, [id]: value }))}
@@ -1065,6 +1091,11 @@ function WorkForm({
           <ActionButton secondary onRun={() => save(!work.active)}>
             {work.active ? 'Убрать из плана' : 'Вернуть в план'}
           </ActionButton>
+        )}
+        {work && !work.active && onRemoveArchived && (
+          <button type="button" className="button secondary" onClick={onRemoveArchived}>
+            Удалить
+          </button>
         )}
         <button type="button" className="button secondary" onClick={onClose}>
           Отмена
@@ -1115,6 +1146,8 @@ export function WorksScreen({ settings }: { settings: AppSettings }) {
         ? { id: requested }
         : null,
   )
+  const [removing, setRemoving] = useState<PlanWork | null>(null)
+  const [diaryAsk, setDiaryAsk] = useState<{ title: string; eventIds: string[] } | null>(null)
   useEffect(() => {
     window.scrollTo({ top: 0 })
   }, [editing])
@@ -1156,6 +1189,23 @@ export function WorksScreen({ settings }: { settings: AppSettings }) {
           presetGroupId={editing.groupId}
           presetObjectId={editing.objectId}
           onClose={close}
+          onRemoveArchived={work && !work.active ? () => setRemoving(work) : undefined}
+        />
+        <ArchiveDeleteDialogs
+          work={removing}
+          diaryAsk={diaryAsk}
+          onCancel={() => setRemoving(null)}
+          onRemoved={async (linked) => {
+            setRemoving(null)
+            close()
+            if (linked.length) setDiaryAsk({ title: work?.title ?? removing?.title ?? 'работа', eventIds: linked })
+          }}
+          onDiaryCancel={() => setDiaryAsk(null)}
+          onDiaryConfirm={async () => {
+            if (!diaryAsk) return
+            await removeArchivedWorkDiary(diaryAsk.eventIds)
+            setDiaryAsk(null)
+          }}
         />
       </Screen>
     )
@@ -1302,11 +1352,14 @@ export function WorksScreen({ settings }: { settings: AppSettings }) {
             {archived.map((work) => {
               const snippet = noteOnly(work, visibleText(work))
               return (
-                <li key={work.id}>
+                <li key={work.id} className="list-row">
                   <button type="button" className="list-item" onClick={() => setEditing({ id: work.id })}>
                     <strong>{work.title}</strong>
                     <span className="muted">в архиве, история сохранена</span>
                     {snippet && <span className="small">В примечании: {snippet}</span>}
+                  </button>
+                  <button type="button" className="button secondary small" onClick={() => setRemoving(work)}>
+                    Удалить
                   </button>
                 </li>
               )
@@ -1314,7 +1367,81 @@ export function WorksScreen({ settings }: { settings: AppSettings }) {
           </ul>
         </section>
       )}
+      <ArchiveDeleteDialogs
+        work={removing}
+        diaryAsk={diaryAsk}
+        onCancel={() => setRemoving(null)}
+        onRemoved={async (linked) => {
+          const title = removing?.title ?? 'работа'
+          setRemoving(null)
+          if (linked.length) setDiaryAsk({ title, eventIds: linked })
+        }}
+        onDiaryCancel={() => setDiaryAsk(null)}
+        onDiaryConfirm={async () => {
+          if (!diaryAsk) return
+          await removeArchivedWorkDiary(diaryAsk.eventIds)
+          setDiaryAsk(null)
+        }}
+      />
     </Screen>
+  )
+}
+
+async function removeArchivedWorkDiary(eventIds: string[]): Promise<void> {
+  for (const id of eventIds) {
+    const event = await db.events.get(id)
+    if (!event || event.deletedAt) continue
+    await repo.remove('events', event.id, event.revision)
+  }
+}
+
+function ArchiveDeleteDialogs({
+  work,
+  diaryAsk,
+  onCancel,
+  onRemoved,
+  onDiaryCancel,
+  onDiaryConfirm,
+}: {
+  work: PlanWork | null
+  diaryAsk: { title: string; eventIds: string[] } | null
+  onCancel: () => void
+  onRemoved: (linkedIds: string[]) => Promise<void>
+  onDiaryCancel: () => void
+  onDiaryConfirm: () => Promise<void>
+}) {
+  return (
+    <>
+      {work &&
+        createPortal(
+          <ConfirmDialog
+            title="Удалить из архива?"
+            message={`Удалить работу «${work.title}» из архива плана? Её можно будет вернуть из корзины. Записи в дневнике останутся, пока вы отдельно не подтвердите их удаление.`}
+            confirmLabel="Удалить"
+            onCancel={onCancel}
+            onConfirm={() => {
+              void (async () => {
+                const linked = (await linkedPlanEvents(work.id)).map((event) => event.id)
+                await removeArchivedWork(work.id)
+                await onRemoved(linked)
+              })()
+            }}
+          />,
+          document.body,
+        )}
+      {diaryAsk &&
+        createPortal(
+          <ConfirmDialog
+            title="Удалить записи из дневника?"
+            message={`Работа «${diaryAsk.title}» убрана из архива. Удалить также ${diaryAsk.eventIds.length} ${diaryAsk.eventIds.length === 1 ? 'запись' : 'записей'} из дневника об этой работе? Если не подтвердить, записи останутся.`}
+            confirmLabel="Удалить записи"
+            cancelLabel="Оставить в дневнике"
+            onCancel={onDiaryCancel}
+            onConfirm={() => void onDiaryConfirm()}
+          />,
+          document.body,
+        )}
+    </>
   )
 }
 

@@ -10,7 +10,7 @@ import { findConsumable, resolveUses, rowProblems, type ConsumableRow } from '..
 import { workMaterialPlan, ownWorkRate, workRateAreas } from '../../domain/workMaterials'
 import { suggestStorage } from '../../domain/placeSuggestion'
 import type { Consumable, ConsumableUse, DiaryEvent, DocInput, EventType, PlanWork, WateringZone } from '../../domain/types'
-import { attachPlanWork, setSeason } from '../../plan/actions'
+import { attachPlanWork, markDone, setSeason } from '../../plan/actions'
 import { planAlreadyHas, planInputFromEvent } from '../../plan/fromEvent'
 import { addAttachment, addPhoto, isImageFile } from '../../files/files'
 import { moonPhase } from '../../domain/moon'
@@ -81,7 +81,7 @@ function toDraft(
         const consumable = consumables.find((item) => item.id === id)
         if (!consumable) return []
         const own = ownWorkRate(plan, consumable, rated.areas)
-        const planNeed = workMaterialPlan(consumable, 1, rated.areas, rated.areaKind, rated.linked, plan.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '')
+        const planNeed = workMaterialPlan(consumable, 1, rated.areas, rated.areaKind, rated.linked, plan.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '', plan.objectIds)
         const quantity = own?.quantity ?? planNeed.perUse
         if (quantity === undefined) return []
         return [{ name: consumable.name, quantity: quantity.toLocaleString('ru-RU', { maximumFractionDigits: 3, useGrouping: false }), unit: own?.unit ?? planNeed.measureUnit ?? consumable.unit }]
@@ -168,6 +168,7 @@ export function EventEditor({
   initialType,
   settings,
   planId,
+  planDue,
   initialPhotoIds,
   initialComment,
   initialDate,
@@ -177,6 +178,8 @@ export function EventEditor({
   initialType: EventType
   settings: AppSettings
   planId?: string
+  /** Срок по расписанию, который закрывает эта запись: просроченную субботу можно сохранить в воскресенье. */
+  planDue?: string
   initialPhotoIds?: string[]
   initialComment?: string
   initialDate?: string
@@ -202,6 +205,7 @@ export function EventEditor({
       settings={settings}
       consumables={consumables}
       plan={plan ?? undefined}
+      planDue={planDue}
       zone={zone ?? undefined}
       incoming={{ photoIds: initialPhotoIds, comment: initialComment, date: initialDate }}
     />
@@ -214,6 +218,7 @@ function EventForm({
   settings,
   consumables,
   plan,
+  planDue,
   zone,
   incoming,
 }: {
@@ -222,6 +227,7 @@ function EventForm({
   settings: AppSettings
   consumables: Consumable[]
   plan?: PlanWork
+  planDue?: string
   zone?: WateringZone
   incoming?: { photoIds?: string[]; comment?: string; date?: string }
 }) {
@@ -323,6 +329,7 @@ function EventForm({
             )
           : undefined
       const saved = event ? await repo.update('events', event.id, toInput(draft, event, uses), event.revision) : await repo.create('events', toInput(draft, undefined, uses, plan?.id))
+      if (plan && !event && plan.recurrence === 'season') await markDone(plan.id, planDue || saved.date)
       if (plan && !event && plan.recurrence !== 'season') await setSeason(plan.id, saved.date.slice(0, 4), { status: 'done', date: saved.date, eventId: saved.id })
       if (needsWeather(saved)) {
         await queueWeather(saved.id)

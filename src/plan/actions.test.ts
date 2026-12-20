@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { repo } from '../app/store'
 import { db } from '../storage/db'
-import { markDone, setSeason, skipOccurrence, transferDraft, undoMark } from './actions'
+import { markDone, removeArchivedWork, setSeason, skipOccurrence, transferDraft, undoMark } from './actions'
 
 beforeEach(async () => {
   await Promise.all(db.tables.map((table) => table.clear()))
@@ -73,5 +73,52 @@ describe('перенос черновика в план работ', () => {
     expect((await db.planWorks.get(work.id))?.skippedDates).toEqual(['2026-10-31'])
     await undoMark(work.id, '2026')
     expect((await db.planWorks.get(work.id))?.skippedDates).toEqual([])
+  })
+
+  it('архивную работу можно удалить, записи дневника остаются без отдельного подтверждения', async () => {
+    const work = await repo.create('planWorks', {
+      title: 'Старая побелка',
+      objectIds: [],
+      plantGroupIds: [],
+      recurrence: 'yearly',
+      periods: [{ month: 4 }],
+      seasons: {},
+      active: false,
+    })
+    const event = await repo.create('events', {
+      type: 'work',
+      date: '2025-04-12',
+      objectIds: [],
+      plantGroupIds: [],
+      comment: 'Побелка',
+      photoIds: [],
+      attachmentIds: [],
+      planWorkId: work.id,
+    })
+    await removeArchivedWork(work.id)
+    expect((await db.planWorks.get(work.id))?.deletedAt).toBeTruthy()
+    expect((await db.events.get(event.id))?.deletedAt).toBeUndefined()
+    const again = await repo.create('planWorks', {
+      title: 'Старая обрезка',
+      objectIds: [],
+      plantGroupIds: [],
+      recurrence: 'yearly',
+      periods: [{ month: 3 }],
+      seasons: {},
+      active: false,
+    })
+    const diary = await repo.create('events', {
+      type: 'work',
+      date: '2025-03-20',
+      objectIds: [],
+      plantGroupIds: [],
+      comment: 'Обрезка',
+      photoIds: [],
+      attachmentIds: [],
+      planWorkId: again.id,
+    })
+    await removeArchivedWork(again.id, true)
+    expect((await db.planWorks.get(again.id))?.deletedAt).toBeTruthy()
+    expect((await db.events.get(diary.id))?.deletedAt).toBeTruthy()
   })
 })

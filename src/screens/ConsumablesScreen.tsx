@@ -45,6 +45,12 @@ function ConsumableForm({
   /** Расход на 1 раз для оборудования без площади: уксус для бойлера, масло для косилки. */
   const [perUse, setPerUse] = useState(consumable?.perUseQuantity?.toString() ?? '')
   const [perUseUnit, setPerUseUnit] = useState(consumable?.perUseUnit ?? suggestedRateUnit(consumable?.unit ?? 'кг'))
+  /** Расходы на 1 раз по объектам и оборудованию: ключ — id объекта, вводится в его строке. */
+  const [objectRates, setObjectRates] = useState<Record<string, { text: string; unit: string }>>(() =>
+    Object.fromEntries(
+      Object.entries(consumable?.perUseByObject ?? {}).map(([id, rate]) => [id, { text: String(rate.quantity), unit: rate.unit ?? suggestedRateUnit(consumable?.unit ?? 'кг') }]),
+    ),
+  )
   const [pack, setPack] = useState(consumable?.packQuantity?.toString() ?? '')
   const [applications, setApplications] = useState(consumable?.applications?.toString() ?? '')
   const [instrKind, setInstrKind] = useState<'none' | 'yearly' | 'season'>(consumable?.instructionRecurrence ?? 'none')
@@ -106,6 +112,63 @@ function ConsumableForm({
     setRateUnit((current) => (current === suggestedRateUnit(unit) ? suggestedRateUnit(next) : current))
     setUnit(next)
   }
+  const equipment = objects.filter((object) => object.type === 'equipment' && (object.active || objectIds.includes(object.id) || !!(objectRates[object.id]?.text.trim())))
+  const placeObjects = objects.filter((object) => object.type !== 'equipment' && (object.active || objectIds.includes(object.id) || !!(objectRates[object.id]?.text.trim())))
+  const rateOf = (id: string) => objectRates[id] ?? { text: '', unit: suggestedRateUnit(materialUnit) }
+  const setObjectRate = (id: string, patch: Partial<{ text: string; unit: string }>) =>
+    setObjectRates((current) => ({ ...current, [id]: { ...(current[id] ?? { text: '', unit: suggestedRateUnit(materialUnit) }), ...patch } }))
+  const invalidRateIds = new Set(Object.entries(objectRates).filter(([, value]) => !!value.text.trim() && parseQuantity(value.text) === undefined).map(([id]) => id))
+  const ratesInvalidIn = (list: CareObject[]) => list.some((object) => invalidRateIds.has(object.id))
+  const objectRateInvalid = invalidRateIds.size > 0
+  /** Расходы по объектам с распарсенными числами; пустые строки отбрасываются. */
+  const builtObjectRates = (): Consumable['perUseByObject'] => {
+    const rates: NonNullable<Consumable['perUseByObject']> = {}
+    for (const [id, value] of Object.entries(objectRates)) {
+      const quantity = parseQuantity(value.text)
+      if (quantity !== undefined) rates[id] = { quantity, unit: value.unit.trim() || 'мл' }
+    }
+    return Object.keys(rates).length > 0 ? rates : undefined
+  }
+  /** Итог сезона считается по черновику: правки разделов сразу видны. */
+  const seasonNeed = consumable
+    ? materialSeasonNeed(
+        {
+          ...consumable,
+          perUseQuantity: parseQuantity(perUse),
+          perUseUnit: parseQuantity(perUse) ? perUseUnit.trim() || 'мл' : undefined,
+          perUseByObject: builtObjectRates(),
+        },
+        { groups: plantGroups, works: allWorks, objects: allObjects, today },
+      )
+    : undefined
+  /** Строка объекта или оборудования: отметка «используется» и расход на 1 раз рядом. */
+  const objectRateRow = (object: CareObject) => (
+    <div className="field span" key={object.id}>
+      <span className="field-label">
+        <label className="object-rate-mark">
+          <input type="checkbox" checked={objectIds.includes(object.id)} onChange={() => toggle(object.id)} />
+          {object.name}
+          {object.areaM2 ? ` · ${object.areaM2} м²` : ''}
+        </label>
+      </span>
+      <span className="measure-line">
+        <input
+          aria-label={`Расход на 1 раз ${object.name}`}
+          inputMode="decimal"
+          placeholder="на 1 раз"
+          value={rateOf(object.id).text}
+          onChange={(event) => setObjectRate(object.id, { text: event.target.value })}
+        />
+        <select aria-label={`Единица расхода ${object.name}`} value={rateOf(object.id).unit} onChange={(event) => setObjectRate(object.id, { unit: event.target.value })}>
+          {units.map((item) => (
+            <option key={item} value={item}>
+              {item}
+            </option>
+          ))}
+        </select>
+      </span>
+    </div>
+  )
 
   useEffect(() => {
     if (scheduleApps && scheduleApps > 0) setApplications(String(scheduleApps))
@@ -132,6 +195,7 @@ function ConsumableForm({
       rateUnit: parseQuantity(rate) ? rateUnit.trim() || 'г' : undefined,
       perUseQuantity: parseQuantity(perUse),
       perUseUnit: parseQuantity(perUse) ? perUseUnit.trim() || 'мл' : undefined,
+      perUseByObject: builtObjectRates(),
       applications: effectiveApps,
       instructionRecurrence: instrKind === 'none' ? undefined : instrKind,
       instructionPeriods: instrKind === 'yearly' ? periods : undefined,
@@ -238,6 +302,13 @@ function ConsumableForm({
           {separate ? `В одной ${materialUnit}, ${substance}` : `В одной упаковке, ${materialUnit}`}
           <input aria-label="В одной единице учёта" inputMode="decimal" placeholder={separate ? 'Например: 10' : 'необязательно'} value={pack} onChange={(event) => setPack(event.target.value)} />
         </label>
+        {packInvalid && <p className="error span">Содержимое одной единицы — положительное число.</p>}
+      </div>
+      <h3 className="block-title">Фотографии</h3>
+      <PhotoFields ids={photoIds} notes={fileNotes} onChange={(ids, notes) => { setPhotoIds(ids); setFileNotes(notes) }} />
+      <h3 className="block-title">Группы растений</h3>
+      <p className="hint">Норма на м² и кратность — для растений: подставляются в связки с группами, для каждой культуры их можно изменить.</p>
+      <div className="calc-grid">
         <div className="field span">
           <span className="field-label">Норма внесения на 1 м² (по умолчанию)</span>
           <span className="measure-line">
@@ -250,25 +321,6 @@ function ConsumableForm({
               ))}
             </select>
             <span className="suffix">/ м²</span>
-          </span>
-        </div>
-        <div className="field span">
-          <span className="field-label">Расход на 1 раз (для оборудования)</span>
-          <span className="measure-line">
-            <input
-              aria-label="Расход на 1 раз для оборудования"
-              inputMode="decimal"
-              placeholder="Например: 250 (уксус для бойлера)"
-              value={perUse}
-              onChange={(event) => setPerUse(event.target.value)}
-            />
-            <select aria-label="Единица расхода на 1 раз" value={perUseUnit} onChange={(event) => setPerUseUnit(event.target.value)}>
-              {units.map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-            </select>
           </span>
         </div>
         <label className="field span">
@@ -305,8 +357,6 @@ function ConsumableForm({
           </span>
         </label>
         {rateInvalid && <p className="error span">Норма — положительное число, обычно в граммах.</p>}
-        {perUseInvalid && <p className="error span">Расход на 1 раз — положительное число.</p>}
-        {packInvalid && <p className="error span">Содержимое одной единицы — положительное число.</p>}
         {appsInvalid && <p className="error span">Кратность — целое число раз за сезон, не меньше 1.</p>}
         {seasonProblem && <p className="error span">{seasonProblem}</p>}
         {plan.warnings.map((warning) => (
@@ -314,10 +364,6 @@ function ConsumableForm({
             {warning}
           </p>
         ))}
-        <p className="hint span">
-          Норма на м² и кратность — для растений: подставляются в связки с группами, для каждой культуры их можно изменить. Расход на 1 раз — для оборудования без
-          площади (уксус для бойлера, масло для косилки): подставляется в работу при добавлении материала, там его можно поправить.
-        </p>
       </div>
       {instrKind === 'yearly' && (
         <PeriodsEditor periods={periods} onChange={setPeriods} legend="График по инструкции: сроки в году" />
@@ -331,10 +377,9 @@ function ConsumableForm({
           legend="График по инструкции: повтор в сезоне"
         />
       )}
-      <h3 className="block-title">Фотографии</h3>
-      <PhotoFields ids={photoIds} notes={fileNotes} onChange={(ids, notes) => { setPhotoIds(ids); setFileNotes(notes) }} />
       {consumable ? (
         <CareLinks
+          showHeading={false}
           consumableId={consumable.id}
           returnPath={`/consumables?id=${consumable.id}`}
           draftConsumable={{
@@ -352,35 +397,71 @@ function ConsumableForm({
       ) : (
         <p className="hint">Сохраните материал, затем свяжите его с группой растений и видом работ — так посчитается количество удобрения.</p>
       )}
-      {objects.length > 0 && (
-        <section className="material-objects">
-          <h3 className="block-title">На каких объектах используется</h3>
-          <p className="hint">Справочная отметка (газон, косилка, бойлер). Норму удобрений считают по группам растений выше; для оборудования количество на 1 раз задают в плане работ.</p>
-          <fieldset className="chips">
-            <legend className="visually-hidden">Объекты</legend>
-            {objects
-              .filter((object) => object.active || objectIds.includes(object.id))
-              .map((object) => (
-                <label key={object.id} className={objectIds.includes(object.id) ? 'chip active' : 'chip'}>
-                  <input type="checkbox" checked={objectIds.includes(object.id)} onChange={() => toggle(object.id)} />
-                  {object.name}
-                  {object.areaM2 ? ` · ${object.areaM2} м²` : ''}
-                </label>
+      <h3 className="block-title">Оборудование</h3>
+      <p className="hint">
+        Расход на 1 раз — для работ по оборудованию без площади (уксус для бойлера, масло для косилки): подставляется в работу при добавлении материала, там его можно
+        поправить. «Любое оборудование» — запасной расход, когда у конкретного он не задан.
+      </p>
+      <div className="calc-grid">
+        <div className="field span">
+          <span className="field-label">Любое оборудование (запасной)</span>
+          <span className="measure-line">
+            <input
+              aria-label="Расход на 1 раз для оборудования"
+              inputMode="decimal"
+              placeholder="Например: 250 (уксус для бойлера)"
+              value={perUse}
+              onChange={(event) => setPerUse(event.target.value)}
+            />
+            <select aria-label="Единица расхода на 1 раз" value={perUseUnit} onChange={(event) => setPerUseUnit(event.target.value)}>
+              {units.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
               ))}
-          </fieldset>
-        </section>
+            </select>
+          </span>
+        </div>
+        {equipment.map(objectRateRow)}
+        {(perUseInvalid || ratesInvalidIn(equipment)) && <p className="error span">Расход на 1 раз — положительное число.</p>}
+      </div>
+      {placeObjects.length > 0 && (
+        <>
+          <h3 className="block-title">Объекты</h3>
+          <p className="hint">
+            Отметка — справочная: где материал применяется. «Расход на 1 раз» — для работы по этому объекту без групп растений (например, побелка известью), он важнее
+            нормы на площадь.
+          </p>
+          <div className="calc-grid">
+            {placeObjects.map(objectRateRow)}
+            {ratesInvalidIn(placeObjects) && <p className="error span">Расход на 1 раз — положительное число.</p>}
+          </div>
+        </>
       )}
-      {consumable && (
-        <p className="hint">
-          На сезон по всем применениям (связки групп и работы): {materialSeasonNeed(consumable, { groups: plantGroups, works: allWorks, objects: allObjects, today })}
-        </p>
+      <h3 className="block-title">Итого на весь сезон для всех нужд</h3>
+      {seasonNeed ? (
+        <>
+          {seasonNeed.lines.map((line, index) => (
+            <p key={index} className="small">
+              {line.label}: {line.text}
+            </p>
+          ))}
+          <p>
+            <strong>Итого: {seasonNeed.total}</strong>
+          </p>
+          <p className="hint">
+            Связки групп растений и работы плана с этим материалом. Расход «на 1 раз» — из строк по оборудованию и объектам выше, у групп — норма на м² по площади.
+          </p>
+        </>
+      ) : (
+        <p className="hint">Сохраните материал — итог посчитается по связкам групп и работам плана.</p>
       )}
       <label className="field">
         Примечание
         <GrowingTextarea aria-label="Примечание" rows={2} value={note} onChange={setNote} />
       </label>
       <div className="actions">
-        <ActionButton disabled={!name.trim() || nameTaken || rateInvalid || perUseInvalid || packInvalid || appsInvalid || !!seasonProblem || link === null} onRun={() => save()}>
+        <ActionButton disabled={!name.trim() || nameTaken || rateInvalid || perUseInvalid || objectRateInvalid || packInvalid || appsInvalid || !!seasonProblem || link === null} onRun={() => save()}>
           Сохранить
         </ActionButton>
         {consumable && (

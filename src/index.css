@@ -715,6 +715,14 @@ textarea::placeholder {
   display: block;
 }
 
+/* Строка объекта в карточке материала: отметка «используется» и расход на 1 раз. */
+.object-rate-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
 .format-toolbar {
   display: flex;
   flex-wrap: wrap;

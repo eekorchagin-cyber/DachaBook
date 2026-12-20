@@ -143,6 +143,11 @@ export interface Consumable extends DocMeta {
   perUseQuantity?: number
   perUseUnit?: string
   /**
+   * Расход на 1 раз по конкретному объекту или оборудованию: уксус для бойлера, масло для косилки.
+   * Ключ — id объекта. Важнее запасного perUseQuantity; действует в работах без групп растений.
+   */
+  perUseByObject?: Record<string, { quantity: number; unit?: string }>
+  /**
    * Сколько раз за сезон по инструкции (по умолчанию для связок с группами).
    * Если задан график инструкции — обычно совпадает с числом сроков/повторов графика.
    */

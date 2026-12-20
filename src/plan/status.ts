@@ -128,12 +128,13 @@ function windowCompletions(work: PlanWork, history: string[], start: string, end
   return [...new Set([...(work.doneDates ?? []), ...(work.skippedDates ?? []), ...history].filter((date) => date >= start && date <= end))].sort()
 }
 
-function slotClosed(occurrence: string, next: string, completions: string[], exact: boolean): boolean {
-  return exact ? completions.includes(occurrence) : completions.some((date) => date >= occurrence && date < next)
+/** Срок закрыт, если работу сделали в этот день или позже, но до следующего срока: субботнюю уборку можно наверстать в воскресенье. */
+function slotClosed(occurrence: string, next: string, completions: string[]): boolean {
+  return completions.some((date) => date >= occurrence && date < next)
 }
 
-function openOccurrences(occurrences: string[], completions: string[], end: string, exact: boolean): string[] {
-  return occurrences.filter((occurrence, index) => !slotClosed(occurrence, occurrences[index + 1] ?? addDays(end, 1), completions, exact))
+function openOccurrences(occurrences: string[], completions: string[], end: string): string[] {
+  return occurrences.filter((occurrence, index) => !slotClosed(occurrence, occurrences[index + 1] ?? addDays(end, 1), completions))
 }
 
 function upcomingStatus(date: string, today: string, suffix: string, prefix: 'с' | 'следующий раз'): WorkStatus {
@@ -158,7 +159,7 @@ function seasonWorkStatus(work: PlanWork, history: string[], context: WorkContex
   const completions = windowCompletions(work, history, start, end)
   const suffix = timeSuffix(schedule)
   const exact = !!schedule.weekdays?.length
-  const open = openOccurrences(occurrences, completions, end, exact)
+  const open = openOccurrences(occurrences, completions, end)
   if (!occurrences.length) return { state: 'check', message: 'В этом окне нет дней по расписанию.' }
   if (today < start) {
     const first = open[0]

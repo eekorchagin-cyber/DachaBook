@@ -76,6 +76,18 @@ describe('статусы плановых работ', () => {
     expect(dates.at(-1)! > '2026-09-30').toBe(false)
   })
 
+  it('просроченную субботу закрывает запись в воскресенье, следующий срок остаётся', () => {
+    const snow = work({
+      recurrence: 'season',
+      seasonSchedule: { fromMonth: 10, fromDay: 31, toMonth: 3, toDay: 31, weekdays: [6] },
+    })
+    const previous = seasonOccurrences(snow.seasonSchedule!, 2026).filter((date) => date < '2026-12-19')
+    expect(workStatus({ ...snow, doneDates: previous }, [], { today: '2026-12-20' })).toMatchObject({ state: 'overdue', date: '2026-12-19', message: 'срок был 19 декабря' })
+    expect(workStatus({ ...snow, doneDates: previous }, ['2026-12-20'], { today: '2026-12-20' })).toMatchObject({ state: 'soon', date: '2026-12-26' })
+    expect(workStatus({ ...snow, doneDates: [...previous, '2026-12-19'] }, [], { today: '2026-12-20' })).toMatchObject({ state: 'soon', date: '2026-12-26' })
+    expect(isUpcoming(workStatus({ ...snow, doneDates: previous }, ['2026-12-20'], { today: '2026-12-20' }))).toBe(true)
+  })
+
   it('дни недели: сегодня закрывается отметкой, следующий день недели остаётся', () => {
     const watering = work({
       recurrence: 'season',

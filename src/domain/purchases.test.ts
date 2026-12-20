@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buyPackages, convertQuantity, packagesFromStore, packagesToStore, parseApplications, pastYearUsage, purchaseLine, purchasePlan, rateAreas, substanceUnit, suggestedRateUnit } from './purchases'
+import { buyPackages, convertQuantity, packagesFromStore, packagesToStore, parseApplications, pastYearUsage, purchaseLine, purchasePlan, quantityInPacks, rateAreas, substanceUnit, suggestedRateUnit } from './purchases'
 
 describe('расчёт закупок', () => {
   it('одно внесение: 200 м² × 20 г/м² × 1 = 4 кг; из потребности вычитаются расход и запас', () => {
@@ -83,6 +83,9 @@ describe('расчёт закупок', () => {
   it('переводит г и кг, мл и л; нулевой запас — это ноль, а не «не задан»', () => {
     expect(convertQuantity(20, 'г', 'кг')).toBe(0.02)
     expect(convertQuantity(1.5, 'л', 'мл')).toBe(1500)
+    expect(quantityInPacks(250, 'мл', { unit: 'уп.', packQuantity: 1, packUnit: 'л' })).toBe(0.25)
+    expect(quantityInPacks(0.25, 'л', { unit: 'л', packQuantity: 1 })).toBe(0.25)
+    expect(quantityInPacks(2, 'уп.', { unit: 'уп.', packQuantity: 1, packUnit: 'л' })).toBe(2)
     expect(convertQuantity(2, 'шт.', 'кг')).toBeNull()
     expect(suggestedRateUnit('кг')).toBe('г')
     expect(suggestedRateUnit('л')).toBe('мл')

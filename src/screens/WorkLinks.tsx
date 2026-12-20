@@ -45,7 +45,7 @@ export function WorkLinks({ plantGroupId, objectId, returnPath }: { plantGroupId
     const ownShare = plantGroupId && cardGroup
       ? { areas: [{ name: cardGroup.name, areaM2: cardGroup.areaM2 }], areaKind: 'groups' as const, linked: [{ id: cardGroup.id, name: cardGroup.name, areaM2: cardGroup.areaM2 }] }
       : rated
-    const plan = workMaterialPlan(item, workTimes(work, today), ownShare.areas, ownShare.areaKind, ownShare.linked, work.workKind ?? '', '')
+    const plan = workMaterialPlan(item, workTimes(work, today), ownShare.areas, ownShare.areaKind, ownShare.linked, work.workKind ?? '', '', '', work.objectIds)
     return plan.perUse !== undefined ? `${quantityText(plan.perUse, plan.measureUnit)} на 1 раз` : ''
   }
 

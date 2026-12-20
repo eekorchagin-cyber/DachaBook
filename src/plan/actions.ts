@@ -84,6 +84,30 @@ export async function dismissPlanSuggestions(eventIds: string[]): Promise<void> 
   }
 }
 
+/** Записи дневника, связанные с этой работой плана. */
+export async function linkedPlanEvents(workId: string) {
+  return (await db.events.toArray()).filter((event) => !event.deletedAt && event.planWorkId === workId)
+}
+
+/**
+ * Убрать архивную работу из плана: в корзину, без дневника.
+ * Записи дневника удаляются только если это отдельно подтвердили.
+ */
+export async function removeArchivedWork(workId: string, deleteDiary = false): Promise<void> {
+  const work = await db.planWorks.get(workId)
+  if (!work || work.deletedAt || work.active) return
+  if (deleteDiary) {
+    for (const event of await linkedPlanEvents(workId)) {
+      const fresh = await db.events.get(event.id)
+      if (!fresh || fresh.deletedAt) continue
+      await repo.remove('events', fresh.id, fresh.revision)
+    }
+  }
+  const fresh = await db.planWorks.get(workId)
+  if (!fresh || fresh.deletedAt) return
+  await repo.remove('planWorks', fresh.id, fresh.revision)
+}
+
 /** Отметка сезона (выполнена, перенесена, пропущена) или её снятие; читает свежую версию работы. */
 export async function setSeason(workId: string, year: string, season: WorkSeason | null): Promise<void> {
   const work = await db.planWorks.get(workId)

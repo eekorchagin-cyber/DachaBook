@@ -64,7 +64,7 @@ async function draftsFromPlan(): Promise<ShoppingDraft[]> {
       if (!item) continue
       // Тот же расчёт, что в карточке работы: свой расход, иначе нормы связей групп и кратность в них.
       const own = ownWorkRate(work, item, rated.areas)
-      const plan = workMaterialPlan(item, times, rated.areas, rated.areaKind, rated.linked, work.workKind ?? '', own ? String(own.quantity) : '')
+      const plan = workMaterialPlan(item, times, rated.areas, rated.areaKind, rated.linked, work.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '', work.objectIds)
       const packs = item.packQuantity ? plan.unitsNeed : undefined
       const buy = buyPackages(packs, packagesFromStore(item.stockQuantity, item))
       if (!(buy && buy > 0)) continue

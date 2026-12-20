@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useState } from 'react'
 import { repo } from '../app/store'
 import { formatDate } from '../domain/dates'
-import type { Consumable, DiaryEvent, FolkSign, ReferenceMaterial } from '../domain/types'
+import type { Consumable, DiaryEvent, FolkSign, PlanWork, ReferenceMaterial } from '../domain/types'
 import { folkSignDate } from '../import/folkSigns'
 import { db } from '../storage/db'
 import { purgeDoc } from '../sync/engine'
@@ -138,8 +138,8 @@ export function MoreScreen({ page }: { page?: string }) {
 const TRASH_DAYS = 30
 
 interface TrashItem {
-  collection: 'events' | 'references' | 'folkSigns' | 'consumables'
-  doc: DiaryEvent | ReferenceMaterial | FolkSign | Consumable
+  collection: 'events' | 'references' | 'folkSigns' | 'consumables' | 'planWorks'
+  doc: DiaryEvent | ReferenceMaterial | FolkSign | Consumable | PlanWork
   title: string
   subtitle: string
 }
@@ -147,7 +147,14 @@ interface TrashItem {
 /** Окончательное удаление записи и её фото и файлов, на которые больше ничто не ссылается. */
 async function purge(item: TrashItem): Promise<void> {
   await purgeDoc(db, item.collection, item.doc.id)
-  const fileIds = item.collection === 'events' ? [...(item.doc as DiaryEvent).photoIds, ...(item.doc as DiaryEvent).attachmentIds] : item.collection === 'references' ? (item.doc as ReferenceMaterial).fileIds : []
+  const fileIds =
+    item.collection === 'events'
+      ? [...(item.doc as DiaryEvent).photoIds, ...(item.doc as DiaryEvent).attachmentIds]
+      : item.collection === 'references'
+        ? (item.doc as ReferenceMaterial).fileIds
+        : item.collection === 'planWorks'
+          ? ((item.doc as PlanWork).photoIds ?? [])
+          : []
   if (fileIds.length === 0) return
   const events = await db.events.toArray()
   const references = await db.references.toArray()
@@ -172,11 +179,13 @@ export function TrashScreen() {
   const references = useLiveQuery(() => db.references.filter((item) => !!item.deletedAt).toArray(), []) ?? []
   const signs = useLiveQuery(() => db.folkSigns.filter((item) => !!item.deletedAt).toArray(), []) ?? []
   const consumables = useLiveQuery(() => db.consumables.filter((item) => !!item.deletedAt).toArray(), []) ?? []
+  const planWorks = useLiveQuery(() => db.planWorks.filter((item) => !!item.deletedAt).toArray(), []) ?? []
   const items: TrashItem[] = [
     ...events.map((doc) => ({ collection: 'events' as const, doc, title: formatDate(doc.date), subtitle: doc.comment.slice(0, 80) })),
     ...references.map((doc) => ({ collection: 'references' as const, doc, title: doc.title, subtitle: 'статья' })),
     ...signs.map((doc) => ({ collection: 'folkSigns' as const, doc, title: folkSignDate(doc), subtitle: `народная примета: ${doc.title || doc.text.slice(0, 60)}` })),
     ...consumables.map((doc) => ({ collection: 'consumables' as const, doc, title: doc.name, subtitle: 'расходный материал' })),
+    ...planWorks.map((doc) => ({ collection: 'planWorks' as const, doc, title: doc.title, subtitle: 'работа плана' })),
   ].sort((a, b) => (b.doc.deletedAt ?? '').localeCompare(a.doc.deletedAt ?? ''))
   const [limit] = useState(() => Date.now() - TRASH_DAYS * 86_400_000)
   const old = items.filter((item) => Date.parse(item.doc.deletedAt ?? '') < limit)
