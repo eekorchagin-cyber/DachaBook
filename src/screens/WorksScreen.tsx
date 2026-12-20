@@ -13,6 +13,8 @@ import { isOwnRate, materialBuy, objectPerUseRate, packsPlusText, workMaterialPl
 import { GrowingTextarea } from '../ui/GrowingTextarea'
 import type { ShoppingDraft } from '../domain/shopping'
 import { addToShoppingList } from '../plan/shoppingActions'
+import { deductStock } from '../plan/stockActions'
+import { dueForShopping, plannedWorkUses } from '../domain/stock'
 import { excerptAround, includesAllWords, normalizeText } from '../domain/diaryFilter'
 import { periodText, scheduleText } from '../domain/labels'
 import { errorText } from '../lib/format'
@@ -21,9 +23,10 @@ import { attachPlanWork, dismissPlanSuggestions, linkedPlanEvents, markDone, rem
 import { useWorkContext } from '../plan/context'
 import { useWorkStatuses } from '../plan/useWorkStatuses'
 import { dateText } from '../plan/frost'
-import { isUpcoming, seasonStartYear, seasonWindow, WORK_STATES, type WorkStatus } from '../plan/status'
+import { isUpcoming, seasonStartYear, seasonWindow, workHistory, workStatus, WORK_STATES, type WorkStatus } from '../plan/status'
 import { db } from '../storage/db'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
+import { UsageDialog } from '../ui/UsageDialog'
 import { EmptyState, Screen } from '../ui/Screen'
 import { PhotoFields } from '../ui/PhotoFields'
 import { defaultSchedule, PeriodsEditor, scheduleProblem, SeasonEditor } from '../ui/ScheduleEditors'
@@ -151,6 +154,7 @@ function WorkItem({
 }) {
   const currentYear = work.recurrence === 'season' && work.seasonSchedule ? String(seasonStartYear(work.seasonSchedule, today)) : today.slice(0, 4)
   const [postpone, setPostpone] = useState<string | null>(null)
+  const [usageAsk, setUsageAsk] = useState<{ date: string; rows: { id: string; name: string; quantity: string; unit: string }[] } | null>(null)
   const past = historyText(history, currentYear)
   const repeating = work.recurrence === 'season'
   const window = work.seasonSchedule ? seasonWindow(work.seasonSchedule, Number(currentYear)) : null
@@ -209,7 +213,31 @@ function WorkItem({
                   Сделано
                 </button>
                 {(status.state === 'ready' || status.state === 'overdue') && (
-                  <ActionButton secondary onRun={() => markDone(work.id, status.date ?? today)}>
+                  <ActionButton
+                    secondary
+                    onRun={async () => {
+                      const date = status.date ?? today
+                      const [consumables, groups, objects] = await Promise.all([
+                        db.consumables.filter((item) => !item.deletedAt).toArray(),
+                        db.plantGroups.toArray(),
+                        db.objects.toArray(),
+                      ])
+                      const uses = plannedWorkUses(work, consumables, groups, objects)
+                      if (uses.length === 0) {
+                        await markDone(work.id, date)
+                        return
+                      }
+                      setUsageAsk({
+                        date,
+                        rows: uses.map((use) => ({
+                          id: use.consumableId,
+                          name: use.name,
+                          quantity: use.quantity.toLocaleString('ru-RU', { maximumFractionDigits: 3, useGrouping: false }),
+                          unit: use.unit,
+                        })),
+                      })
+                    }}
+                  >
                     Без записи в дневник
                   </ActionButton>
                 )}
@@ -262,6 +290,34 @@ function WorkItem({
           </ActionButton>
         </div>
       )}
+      {usageAsk &&
+        createPortal(
+          <UsageDialog
+            title="Сколько материала ушло?"
+            message={`Работа «${work.title}» будет отмечена сделанной. Укажите фактический расход — его спишем из запаса.`}
+            rows={usageAsk.rows}
+            onQuantity={(id, quantity) =>
+              setUsageAsk((current) =>
+                current ? { ...current, rows: current.rows.map((row) => (row.id === id ? { ...row, quantity } : row)) } : current,
+              )
+            }
+            onCancel={() => setUsageAsk(null)}
+            onConfirm={() => {
+              const ask = usageAsk
+              const uses = ask.rows.flatMap((row) => {
+                const quantity = parseNonNegative(row.quantity)
+                return quantity === undefined ? [] : [{ consumableId: row.id, quantity }]
+              })
+              if (uses.length !== ask.rows.length) return
+              setUsageAsk(null)
+              void (async () => {
+                await deductStock(uses)
+                await markDone(work.id, ask.date)
+              })()
+            }}
+          />,
+          document.body,
+        )}
     </li>
   )
 }
@@ -297,11 +353,14 @@ function WorkMaterials({
   units,
   onRate,
   onRateUnit,
+  shopReady,
 }: {
   workId?: string
   consumableIds: string[]
   stocks: Record<string, string>
   times: number
+  /** Работа уже в окне двух недель до применения — иначе покупку в список не ставим. */
+  shopReady: boolean
   areas: { name: string; areaM2?: number }[]
   areaKind: 'objects' | 'groups'
   groups: { id: string; name: string; areaM2?: number }[]
@@ -375,7 +434,10 @@ function WorkMaterials({
           onRateUnit={(value) => onRateUnit(item.id, value)}
         />
       ))}
-      {drafts.length > 0 && (
+      {drafts.length > 0 && !shopReady && (
+        <p className="hint">В список покупок материалы этой работы попадут не раньше чем за две недели до ожидаемого применения.</p>
+      )}
+      {drafts.length > 0 && shopReady && (
         <div className="actions">
           <ActionButton
             onRun={async () => {
@@ -662,6 +724,8 @@ function WorkForm({
   const [error, setError] = useState('')
   const [suggestionLinked, setSuggestionLinked] = useState(!suggestion || !!work)
   const consumables = useLiveQuery(() => db.consumables.filter((item) => !item.deletedAt).toArray(), []) ?? []
+  const events = useLiveQuery(() => db.events.toArray(), []) ?? []
+  const workContext = useWorkContext()
   const toggle = (id: string) => setObjectIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]))
   const toggleGroup = (id: string) => setPlantGroupIds((ids) => (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]))
   const today = todayAtSite().date
@@ -1071,6 +1135,21 @@ function WorkForm({
         units={settings.consumableUnits}
         onRate={(id, value) => setRateText((current) => ({ ...current, [id]: value }))}
         onRateUnit={(id, value) => setRateUnits((current) => ({ ...current, [id]: value }))}
+        shopReady={(() => {
+          const shopWork = work ?? {
+            id: '',
+            title,
+            objectIds,
+            plantGroupIds,
+            recurrence,
+            periods: recurrence === 'season' ? [] : periods,
+            seasonSchedule: previewSchedule,
+            seasons: {},
+            active: true,
+          }
+          const status = workStatus(shopWork as PlanWork, work ? workHistory(work, events) : [], workContext)
+          return dueForShopping(status, today)
+        })()}
       />
 
       <h3 className="block-title">Фотографии</h3>

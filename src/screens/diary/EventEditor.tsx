@@ -6,7 +6,9 @@ import { richTextToHtml } from '../../lib/richText'
 import { htmlToText } from '../../lib/sanitize'
 import { repo, type AppSettings } from '../../app/store'
 import { todayAtSite } from '../../domain/dates'
-import { findConsumable, resolveUses, rowProblems, type ConsumableRow } from '../../domain/consumables'
+import { findConsumable, parseNonNegative, resolveUses, rowProblems, type ConsumableRow } from '../../domain/consumables'
+import { usageInAccountingUnit } from '../../domain/stock'
+import { deductStock } from '../../plan/stockActions'
 import { workMaterialPlan, ownWorkRate, workRateAreas } from '../../domain/workMaterials'
 import { suggestStorage } from '../../domain/placeSuggestion'
 import type { Consumable, ConsumableUse, DiaryEvent, DocInput, EventType, PlanWork, WateringZone } from '../../domain/types'
@@ -24,6 +26,7 @@ import { AttachmentRow } from '../../ui/AttachmentRow'
 import { Screen } from '../../ui/Screen'
 import { ActionButton } from '../../ui/Section'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { UsageDialog } from '../../ui/UsageDialog'
 import { FormatToolbar } from '../../ui/FormatToolbar'
 import { LeaveDirtyDialog } from '../../ui/LeaveDirtyDialog'
 import { EVENT_TYPES, WEATHER_CONDITIONS, weatherText } from '../../domain/labels'
@@ -245,6 +248,10 @@ function EventForm({
   const [leavePath, setLeavePath] = useState<string | null>(null)
   const [trashAsk, setTrashAsk] = useState(false)
   const [trashBusy, setTrashBusy] = useState(false)
+  const [usageAsk, setUsageAsk] = useState<{
+    afterPath?: string
+    rows: { id: string; name: string; quantity: string; unit: string; sourceIndex: number }[]
+  } | null>(null)
   const commentRef = useRef<HTMLTextAreaElement>(null)
 
   const moveToTrash = async () => {
@@ -319,36 +326,93 @@ function EventForm({
   }
   const missing = problems(draft)
 
+  const persist = async (afterPath: string | undefined, rows: ConsumableRow[], deduct: boolean) => {
+    const uses =
+      draft.type === 'work'
+        ? await resolveUses(
+            rows.filter((row) => {
+              const quantity = parseNonNegative(row.quantity)
+              return !row.name.trim() || (quantity !== undefined && quantity > 0)
+            }),
+            consumables,
+            (name, unit, extra) =>
+              repo.create('consumables', { name, unit, objectIds: draft.objectIds, place: extra?.place, kind: extra?.kind, active: true }),
+          )
+        : undefined
+    const saved = event ? await repo.update('events', event.id, toInput(draft, event, uses), event.revision) : await repo.create('events', toInput(draft, undefined, uses, plan?.id))
+    if (deduct && uses?.length) await deductStock(uses)
+    if (plan && !event && plan.recurrence === 'season') await markDone(plan.id, planDue || saved.date)
+    if (plan && !event && plan.recurrence !== 'season') await setSeason(plan.id, saved.date.slice(0, 4), { status: 'done', date: saved.date, eventId: saved.id })
+    if (needsWeather(saved)) {
+      await queueWeather(saved.id)
+      void processWeatherQueue()
+    }
+    if (!event && saved.type === 'work' && !plan && !afterPath) {
+      const input = planInputFromEvent(saved)
+      const already = input ? planAlreadyHas(await db.planWorks.toArray(), input.title) : true
+      if (input && !already) {
+        setInitial(JSON.stringify(draft))
+        setLeavePath(null)
+        setPlanOffer({ event: saved, input })
+        return
+      }
+    }
+    releaseLeave()
+    setInitial(JSON.stringify(draft))
+    setLeavePath(null)
+    navigate(afterPath ?? (plan && !event ? '/works' : zone && !event ? '/watering' : '/diary'))
+  }
+
   const save = async (afterPath?: string) => {
     setError(null)
     try {
-      const uses =
-        draft.type === 'work'
-          ? await resolveUses(draft.consumables, consumables, (name, unit, extra) =>
-              repo.create('consumables', { name, unit, objectIds: draft.objectIds, place: extra?.place, kind: extra?.kind, active: true }),
-            )
-          : undefined
-      const saved = event ? await repo.update('events', event.id, toInput(draft, event, uses), event.revision) : await repo.create('events', toInput(draft, undefined, uses, plan?.id))
-      if (plan && !event && plan.recurrence === 'season') await markDone(plan.id, planDue || saved.date)
-      if (plan && !event && plan.recurrence !== 'season') await setSeason(plan.id, saved.date.slice(0, 4), { status: 'done', date: saved.date, eventId: saved.id })
-      if (needsWeather(saved)) {
-        await queueWeather(saved.id)
-        void processWeatherQueue()
-      }
-      if (!event && saved.type === 'work' && !plan && !afterPath) {
-        const input = planInputFromEvent(saved)
-        const already = input ? planAlreadyHas(await db.planWorks.toArray(), input.title) : true
-        if (input && !already) {
-          setInitial(JSON.stringify(draft))
-          setLeavePath(null)
-          setPlanOffer({ event: saved, input })
+      if (!event && draft.type === 'work') {
+        const rows = draft.consumables.flatMap((row, sourceIndex) => {
+          if (!row.name.trim()) return []
+          const known = findConsumable(consumables, row.name)
+          const parsed = parseNonNegative(row.quantity)
+          const fromUnit = row.unit.trim() || known?.unit || ''
+          const converted = known && parsed !== undefined ? usageInAccountingUnit(parsed, fromUnit, known) : parsed
+          return [
+            {
+              id: String(sourceIndex),
+              name: row.name.trim(),
+              quantity:
+                converted !== undefined
+                  ? converted.toLocaleString('ru-RU', { maximumFractionDigits: 3, useGrouping: false })
+                  : row.quantity,
+              unit: known?.unit || row.unit,
+              sourceIndex,
+            },
+          ]
+        })
+        if (rows.length > 0) {
+          setUsageAsk({ afterPath, rows })
           return
         }
       }
-      releaseLeave()
-      setInitial(JSON.stringify(draft))
-      setLeavePath(null)
-      navigate(afterPath ?? (plan && !event ? '/works' : zone && !event ? '/watering' : '/diary'))
+      await persist(afterPath, draft.consumables, false)
+    } catch (caught) {
+      setError(caught instanceof ConflictError ? 'Запись изменили в другом месте. Откройте её заново, чтобы не потерять чужую правку.' : errorText(caught))
+    }
+  }
+
+  const confirmUsage = async () => {
+    if (!usageAsk) return
+    const invalid = usageAsk.rows.some((row) => parseNonNegative(row.quantity) === undefined)
+    if (invalid) {
+      setError('Укажите фактический расход по каждому материалу.')
+      return
+    }
+    const rows = draft.consumables.map((row, index) => {
+      const asked = usageAsk.rows.find((item) => item.sourceIndex === index)
+      return asked ? { ...row, quantity: asked.quantity, unit: asked.unit } : row
+    })
+    const afterPath = usageAsk.afterPath
+    setUsageAsk(null)
+    setError(null)
+    try {
+      await persist(afterPath, rows, true)
     } catch (caught) {
       setError(caught instanceof ConflictError ? 'Запись изменили в другом месте. Откройте её заново, чтобы не потерять чужую правку.' : errorText(caught))
     }
@@ -740,6 +804,22 @@ function EventForm({
           </button>
         )}
       </div>
+      {usageAsk &&
+        createPortal(
+          <UsageDialog
+            title="Сколько материала ушло?"
+            message="Укажите фактический расход. После сохранения его спишем из запаса."
+            rows={usageAsk.rows}
+            onQuantity={(id, quantity) =>
+              setUsageAsk((current) =>
+                current ? { ...current, rows: current.rows.map((row) => (row.id === id ? { ...row, quantity } : row)) } : current,
+              )
+            }
+            onCancel={() => setUsageAsk(null)}
+            onConfirm={() => void confirmUsage()}
+          />,
+          document.body,
+        )}
       {trashAsk &&
         createPortal(
           <ConfirmDialog

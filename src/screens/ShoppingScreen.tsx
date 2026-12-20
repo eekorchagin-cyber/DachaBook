@@ -1,15 +1,13 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { repo } from '../app/store'
 import { SHOPPING_STATUS, shoppingPackText, shoppingQuantityText, shoppingVoimiText } from '../domain/shopping'
-import type { ShoppingDraft } from '../domain/shopping'
-import { buyPackages, packagesFromStore } from '../domain/purchases'
-import { workTimes } from '../domain/applications'
-import { todayAtSite } from '../domain/dates'
-import { ownWorkRate, workMaterialPlan, workRateAreas } from '../domain/workMaterials'
-import { addToShoppingList } from '../plan/shoppingActions'
+import { addToShoppingList, draftsFromPlan } from '../plan/shoppingActions'
+import { confirmPurchasePlaced } from '../plan/stockActions'
+import type { ShoppingItem } from '../domain/types'
 import { db } from '../storage/db'
 import { EmptyState, Screen } from '../ui/Screen'
 import { ActionButton } from '../ui/Section'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { errorText } from '../lib/format'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -45,48 +43,13 @@ async function copyVoimiList(text: string): Promise<'copied' | 'manual'> {
   return 'manual'
 }
 
-/** Рассчитанные покупки по всем работам плана — без уже купленных дублей. */
-async function draftsFromPlan(): Promise<ShoppingDraft[]> {
-  const [works, consumables, objects, groups] = await Promise.all([
-    db.planWorks.filter((work) => !work.deletedAt && work.active).toArray(),
-    db.consumables.filter((item) => !item.deletedAt).toArray(),
-    db.objects.toArray(),
-    db.plantGroups.toArray(),
-  ])
-  const today = todayAtSite().date
-  const byId = new Map(consumables.map((item) => [item.id, item]))
-  const drafts = new Map<string, ShoppingDraft>()
-  for (const work of works) {
-    const times = workTimes(work, today)
-    const rated = workRateAreas(work, groups, objects)
-    for (const id of work.consumableIds ?? []) {
-      const item = byId.get(id)
-      if (!item) continue
-      // Тот же расчёт, что в карточке работы: свой расход, иначе нормы связей групп и кратность в них.
-      const own = ownWorkRate(work, item, rated.areas)
-      const plan = workMaterialPlan(item, times, rated.areas, rated.areaKind, rated.linked, work.workKind ?? '', own ? String(own.quantity) : '', own?.unit ?? '', work.objectIds)
-      const packs = item.packQuantity ? plan.unitsNeed : undefined
-      const buy = buyPackages(packs, packagesFromStore(item.stockQuantity, item))
-      if (!(buy && buy > 0)) continue
-      const previous = drafts.get(id)
-      drafts.set(id, {
-        consumableId: id,
-        name: item.name,
-        quantity: previous ? Math.max(previous.quantity, buy) : buy,
-        unit: 'уп.',
-        workId: work.id,
-      })
-    }
-  }
-  return [...drafts.values()]
-}
-
 export function ShoppingScreen() {
   const items = useLiveQuery(() => db.shoppingItems.filter((item) => !item.deletedAt).toArray(), [])
   const consumables = useLiveQuery(() => db.consumables.filter((item) => !item.deletedAt).toArray(), [])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [manualText, setManualText] = useState<string | null>(null)
+  const [placeAsk, setPlaceAsk] = useState<ShoppingItem | null>(null)
   const list = [...(items ?? [])].sort((a, b) => Number(a.status === 'bought') - Number(b.status === 'bought') || a.name.localeCompare(b.name, 'ru'))
   const open = list.filter((item) => item.status === 'toBuy')
   const bought = list.filter((item) => item.status === 'bought')
@@ -105,7 +68,8 @@ export function ShoppingScreen() {
   return (
     <Screen title="Список покупок" help="shopping" back="/more" tab="/more">
       <p className="hint">
-        Рассчитанные покупки из плана. Один материал — одна строка. Нажмите название в «К покупке», чтобы перенести в «Куплено».
+        Рассчитанные покупки из плана — только материалы работ, до которых не больше двух недель. Один материал — одна строка.
+        Нажмите название в «К покупке»: после подтверждения, что материал положили на обычное место, он попадёт в запас.
         Если в справочнике задана фасовка, под количеством видно размер упаковки. «В „Возьми“» копирует позиции «к покупке» в буфер
         (только строки товаров, без заголовка) — затем в «Возьми»: «Вставить список → Из буфера».
       </p>
@@ -117,7 +81,7 @@ export function ShoppingScreen() {
             try {
               const drafts = await draftsFromPlan()
               if (drafts.length === 0) {
-                setNotice('Сейчас в плане нет покупок с заполненным запасом и количеством упаковок.')
+                setNotice('Сейчас нет покупок на ближайшие две недели с заполненным запасом и количеством упаковок.')
                 return
               }
               const result = await addToShoppingList(drafts)
@@ -186,7 +150,7 @@ export function ShoppingScreen() {
                   <button
                     type="button"
                     className="button-link"
-                    onClick={() => void repo.update('shoppingItems', item.id, { status: 'bought' }, item.revision)}
+                    onClick={() => setPlaceAsk(item)}
                   >
                     {item.name}
                     <span className="muted">
@@ -239,6 +203,29 @@ export function ShoppingScreen() {
           </ul>
         </section>
       )}
+      {placeAsk &&
+        createPortal(
+          <ConfirmDialog
+            title="Положили на место?"
+            message={(() => {
+              const material = consumableById.get(placeAsk.consumableId)
+              const place = material?.place?.trim()
+              const amount = packLine(placeAsk) ?? shoppingQuantityText(placeAsk)
+              return place
+                ? `«${placeAsk.name}» (${amount}) положили туда, где материал обычно лежит: ${place}? После подтверждения это количество добавится в запас.`
+                : `«${placeAsk.name}» (${amount}) положили на место хранения? Место в карточке материала не указано. После подтверждения это количество добавится в запас.`
+            })()}
+            confirmLabel="Положили"
+            cancelLabel="Ещё не положили"
+            onCancel={() => setPlaceAsk(null)}
+            onConfirm={() => {
+              const item = placeAsk
+              setPlaceAsk(null)
+              void confirmPurchasePlaced(item).catch((caught) => setError(errorText(caught)))
+            }}
+          />,
+          document.body,
+        )}
       {manualText !== null &&
         createPortal(
           <div className="dialog-backdrop" role="presentation">

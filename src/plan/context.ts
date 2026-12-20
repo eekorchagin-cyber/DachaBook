@@ -3,11 +3,13 @@ import { useEffect } from 'react'
 import { getSetting } from '../app/store'
 import { todayAtSite } from '../domain/dates'
 import { db } from '../storage/db'
-import { fetchDailyMinimums } from '../weather/openMeteo'
+import { fetchDailyMinimums, type Forecast } from '../weather/openMeteo'
 import { useForecast } from '../weather/service'
 import { frostStats, frostYears, type FrostYear } from './frost'
 import { ensureFrostObservations } from './frostEvents'
 import type { WorkContext } from './status'
+
+const FORECAST_KEY = 'weatherForecast'
 
 /** Многолетние даты заморозков по архиву для координат участка; хранятся на устройстве, обновляются раз в год. */
 interface StoredClimate {
@@ -40,6 +42,23 @@ export function refreshClimate(): Promise<StoredClimate | null> {
     loading = null
   })
   return loading
+}
+
+/** Контекст статусов без React: для расчёта покупок и других разовых действий. */
+export async function readWorkContext(): Promise<WorkContext> {
+  const today = todayAtSite().date
+  const location = await getSetting('plotLocation')
+  const forecast = (await db.settings.get(FORECAST_KEY))?.value as Forecast | undefined
+  const climate = (await db.settings.get(CLIMATE_KEY))?.value as StoredClimate | undefined
+  const observations = await db.events.filter((event) => !event.deletedAt && event.type === 'observation').toArray()
+  const sameForecast = forecast && location && forecast.latitude === location.latitude && forecast.longitude === location.longitude
+  const matches = climate && location && climate.latitude === location.latitude && climate.longitude === location.longitude
+  return {
+    today,
+    forecast: sameForecast && forecast.daily ? { time: forecast.daily.time, temperature_2m_min: forecast.daily.temperature_2m_min } : undefined,
+    climate: matches ? frostStats(climate.years) : undefined,
+    observations,
+  }
 }
 
 /** Всё, что нужно для статусов работ: сегодня, прогноз минимумов (неделя назад и вперёд), многолетние заморозки. */
